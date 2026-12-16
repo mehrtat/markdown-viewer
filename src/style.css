@@ -238,6 +238,19 @@ body {
 }
 .mv-btn:hover { border-color: var(--mv-accent); }
 .mv-btn[aria-pressed="true"], .mv-btn[aria-expanded="true"] { border-color: var(--mv-accent); color: var(--mv-accent); }
+.mv-theme { display: inline-flex; align-items: center; gap: 6px; }
+.mv-select {
+  appearance: auto;
+  padding: 3px 6px;
+  border: 1px solid var(--mv-border);
+  border-radius: 6px;
+  background: var(--mv-panel-glass);
+  color: var(--mv-fg);
+  font: inherit;
+  cursor: pointer;
+}
+.mv-select:hover, .mv-select:focus-visible { border-color: var(--mv-accent); }
+.mv-select option { background: var(--mv-panel); color: var(--mv-fg); }
 .mv-toc {
   display: none;
   box-sizing: border-box;
