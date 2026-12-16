@@ -58,6 +58,11 @@ export async function renderMermaidBlocks(root) {
     for (const block of blocks) showError(block, block.dataset.source, err);
     return;
   }
+  // Mermaid measures label text with the first font it finds: make sure Vazirmatn is
+  // already loaded, otherwise the boxes are sized for the fallback font and clip the text.
+  try {
+    await document.fonts.load('16px "Vazirmatn MV"', 'سلام abc');
+  } catch { /* the fallback font is fine */ }
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',

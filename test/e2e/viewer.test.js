@@ -339,6 +339,61 @@ describe('sample.md', () => {
   });
 });
 
+describe('mermaid in an RTL document', () => {
+  let page;
+
+  before(async () => {
+    ({ page } = await open('/mermaid-rtl.md'));
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    await page.evaluate(() => document.fonts.ready);
+  });
+  after(async () => {
+    await page?.close();
+  });
+
+  test('the diagram stays ltr', async () => {
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.mv-mermaid')).direction), 'ltr');
+  });
+
+  test('no node label is clipped or wider than its shape', async () => {
+    const nodes = await page.evaluate(() =>
+      [...document.querySelectorAll('.mv-mermaid g.node')].map((n) => {
+        const shape = n.querySelector('rect, polygon, path.label-container, .label-container');
+        const fo = n.querySelector('foreignObject');
+        const label = fo ? fo.firstElementChild : n.querySelector('text');
+        const box = (fo || label).getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(label);
+        const text = range.getBoundingClientRect();
+        const s = shape.getBoundingClientRect();
+        const l = label.getBoundingClientRect();
+        return {
+          text: label.textContent.trim().slice(0, 30),
+          shapeW: s.width,
+          labelW: l.width,
+          scrollW: label.scrollWidth,
+          clientW: label.clientWidth,
+          // the text must lie inside the box mermaid reserved for it (foreignObject clips the rest)
+          overflow: { left: box.left - text.left, right: text.right - box.right, top: box.top - text.top, bottom: text.bottom - box.bottom },
+        };
+      }),
+    );
+    assert.ok(nodes.length >= 4, 'flowchart nodes found');
+    for (const n of nodes) {
+      assert.ok(n.labelW <= n.shapeW + 0.5, `label wider than its shape: ${JSON.stringify(n)}`);
+      assert.ok(n.scrollW <= n.clientW + 1, `label scrollWidth > clientWidth: ${JSON.stringify(n)}`);
+      for (const [side, v] of Object.entries(n.overflow)) {
+        assert.ok(v <= 1, `label text is cut off at the ${side}: ${JSON.stringify(n)}`);
+      }
+    }
+  });
+
+  test('screenshot', async () => {
+    await mkdir(artifacts, { recursive: true });
+    await page.locator('.mv-mermaid').screenshot({ path: join(artifacts, 'mermaid-rtl.png') });
+  });
+});
+
 describe('pages that must not be touched', () => {
   test('a .txt file stays plain text', async () => {
     const { page } = await open('/notes.txt');
