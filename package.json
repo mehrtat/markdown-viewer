@@ -1,6 +1,6 @@
 {
   "name": "markdown-viewer",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Opera/Chromium MV3 extension that renders Markdown files with automatic RTL support and Mermaid diagrams",
   "private": true,
   "license": "MIT",
