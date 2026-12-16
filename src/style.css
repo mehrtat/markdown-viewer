@@ -1,28 +1,14 @@
 /* Markdown Viewer — GitHub-like reading layout. Logical properties only. */
-@font-face {
-  font-family: "Vazirmatn MV";
-  src: url("__FONT_URL__") format("woff2");
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-/* Same file, restricted to Arabic-script ranges (plus ZWNJ/ZWJ): used first in the
-   monospace stack so Latin glyphs stay monospace while Persian/Arabic text in code
-   falls back per character to Vazirmatn and joins correctly. */
-@font-face {
-  font-family: "Vazirmatn MV Code";
-  src: url("__FONT_URL__") format("woff2");
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200D;
-}
+/* @font-face rules and the --mv-fa / --mv-fa-code properties of every selectable Persian font are
+   generated from src/fonts.js and put in front of this file (see fontCss). */
 
 :root {
   /* Colours come from the generated theme sets ([data-mv-theme], see src/themes.js). */
-  --mv-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Roboto, Helvetica, Arial, "Vazirmatn MV", sans-serif;
-  --mv-rtl-sans: "Vazirmatn MV", "Segoe UI", Tahoma, Roboto, Arial, sans-serif;
-  --mv-mono: "Vazirmatn MV Code", ui-monospace, SFMono-Regular, "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
+  /* --mv-fa: the chosen Persian font. --mv-fa-code: its Arabic-script-only variant, first in the
+     monospace stack so Latin glyphs stay monospace and Persian in code falls back per character. */
+  --mv-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Roboto, Helvetica, Arial, var(--mv-fa), sans-serif;
+  --mv-rtl-sans: var(--mv-fa), "Segoe UI", Tahoma, Roboto, Arial, sans-serif;
+  --mv-mono: var(--mv-fa-code), ui-monospace, SFMono-Regular, "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
 }
 
 html { background: var(--mv-bg); }
@@ -225,10 +211,11 @@ body {
 }
 [dir="rtl"] .mv-toolbar { font-family: var(--mv-rtl-sans); }
 .mv-toolbar:hover, .mv-toolbar:focus-within, .mv-toolbar[data-open="true"] { opacity: 1; }
-.mv-bar { display: flex; gap: 6px; }
+/* five controls; on a narrow window the pickers wrap to a second row */
+.mv-bar { display: flex; flex-wrap: wrap; gap: 6px; max-width: calc(100vw - 20px); }
 .mv-btn {
   appearance: none;
-  padding: 4px 10px;
+  padding: 4px 8px;
   border: 1px solid var(--mv-border);
   border-radius: 6px;
   background: var(--mv-panel-glass);
@@ -238,9 +225,12 @@ body {
 }
 .mv-btn:hover { border-color: var(--mv-accent); }
 .mv-btn[aria-pressed="true"], .mv-btn[aria-expanded="true"] { border-color: var(--mv-accent); color: var(--mv-accent); }
-.mv-theme { display: inline-flex; align-items: center; gap: 6px; }
+.mv-theme, .mv-font { display: inline-flex; align-items: center; gap: 6px; }
 .mv-select {
   appearance: auto;
+  box-sizing: border-box;
+  width: 7.8em; /* long names ("Solarized Light", "Noto Naskh Arabic") are cut, the open list shows them whole */
+  text-overflow: ellipsis;
   padding: 3px 6px;
   border: 1px solid var(--mv-border);
   border-radius: 6px;

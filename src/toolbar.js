@@ -1,13 +1,14 @@
 // Small fixed toolbar: Raw/Rendered toggle, a collapsible table of contents, the
-// auto-refresh switch and the theme picker. Its state (raw view, TOC open, auto-refresh,
-// theme) lives in a closure, so `update()` can rebuild the buttons and the TOC after a
+// auto-refresh switch, the theme picker and the font picker. Its state (raw view, TOC open,
+// auto-refresh, theme, font) lives in a closure, so `update()` can rebuild the buttons and the TOC after a
 // refresh without losing it.
 
+import { FONT_IDS, FONT_LABELS } from './fonts.js';
 import { THEME_IDS, THEME_LABELS } from './themes.js';
 
 const LABELS = {
-  en: { raw: 'Raw', rendered: 'Rendered', toc: 'Contents', tocTitle: 'Table of contents', refresh: 'Auto-refresh', refreshTitle: 'Reload the page when the file changes', theme: 'Theme' },
-  fa: { raw: 'متن خام', rendered: 'نمایش', toc: 'فهرست', tocTitle: 'فهرست مطالب', refresh: 'تازه‌سازی خودکار', refreshTitle: 'با تغییر فایل، صفحه خودکار تازه می‌شود', theme: 'پوسته' },
+  en: { raw: 'Raw', rendered: 'Rendered', toc: 'Contents', tocTitle: 'Table of contents', refresh: 'Auto-refresh', refreshTitle: 'Reload the page when the file changes', theme: 'Theme', font: 'Font' },
+  fa: { raw: 'متن خام', rendered: 'نمایش', toc: 'فهرست', tocTitle: 'فهرست مطالب', refresh: 'تازه‌سازی خودکار', refreshTitle: 'با تغییر فایل، صفحه خودکار تازه می‌شود', theme: 'پوسته', font: 'فونت' },
 };
 
 /** Pick the label set from the document direction (Persian for RTL documents). */
@@ -28,14 +29,16 @@ function el(tag, props = {}, children = []) {
  * @param {'rtl'|'ltr'} docDir
  * @param {{ enabled: boolean, onToggle(enabled: boolean): void }} [autoRefresh] omit for no switch
  * @param {{ value: string, onChange(id: string): void }} [themePicker] omit for no theme picker
- * @returns {{ element: HTMLElement, update(article: HTMLElement, docDir: 'rtl'|'ltr'): void, setAutoRefresh(enabled: boolean): void, setTheme(id: string): void }}
+ * @param {{ value: string, onChange(id: string): void }} [fontPicker] omit for no font picker
+ * @returns {{ element: HTMLElement, update(article: HTMLElement, docDir: 'rtl'|'ltr'): void, setAutoRefresh(enabled: boolean): void, setTheme(id: string): void, setFont(id: string): void }}
  */
-export function createToolbar(root, article, docDir, autoRefresh, themePicker) {
+export function createToolbar(root, article, docDir, autoRefresh, themePicker, fontPicker) {
   const state = {
     raw: root.dataset.view === 'raw',
     tocOpen: false,
     auto: !!(autoRefresh && autoRefresh.enabled),
     theme: themePicker ? themePicker.value : null,
+    font: fontPicker ? fontPicker.value : null,
   };
   const toolbar = el('div', { className: 'mv-toolbar' });
 
@@ -107,6 +110,19 @@ export function createToolbar(root, article, docDir, autoRefresh, themePicker) {
       });
       bar.append(el('label', { className: 'mv-theme' }, [el('span', { textContent: t.theme }), select]));
     }
+
+    if (fontPicker) {
+      const select = el('select', { className: 'mv-select', title: t.font }, FONT_IDS.map((id) => el('option', { value: id, textContent: FONT_LABELS[id] })));
+      select.dataset.action = 'font';
+      select.setAttribute('aria-label', t.font);
+      select.dir = 'ltr'; // a long name is cut at its end, like the theme names
+      select.value = state.font;
+      select.addEventListener('change', () => {
+        state.font = select.value;
+        fontPicker.onChange(select.value);
+      });
+      bar.append(el('label', { className: 'mv-font' }, [el('span', { textContent: t.font }), select]));
+    }
     toolbar.replaceChildren(...parts);
   }
 
@@ -129,6 +145,12 @@ export function createToolbar(root, article, docDir, autoRefresh, themePicker) {
     setTheme(id) {
       state.theme = id;
       const select = toolbar.querySelector('[data-action="theme"]');
+      if (select) select.value = id;
+    },
+    /** Reflect the font without calling `onChange` (it was changed elsewhere). */
+    setFont(id) {
+      state.font = id;
+      const select = toolbar.querySelector('[data-action="font"]');
       if (select) select.value = id;
     },
   };

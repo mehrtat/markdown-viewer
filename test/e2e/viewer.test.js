@@ -10,6 +10,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
 import { THEMES, THEME_LABELS, mermaidThemeVariables } from '../../src/themes.js';
+import { DEFAULT_FONT, FONTS, FONT_LABELS, fontStack } from '../../src/fonts.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const dist = join(root, 'dist');
@@ -33,6 +34,12 @@ before(async () => {
       // A .md URL that is really HTML: must not be touched.
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end('<!doctype html><body><pre># not markdown</pre></body>');
+      return;
+    }
+    if (url.pathname === '/repo-README.md') {
+      // the project's own README, as a real-world mixed Persian/English document
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(await readFile(join(root, 'README.md')));
       return;
     }
     hits.set(url.pathname, (hits.get(url.pathname) || 0) + 1);
@@ -376,6 +383,107 @@ describe('sample.md', () => {
   });
 });
 
+describe("the repository's own README.md (Persian document, English section, many Latin identifiers)", () => {
+  let page;
+
+  before(async () => {
+    ({ page } = await open('/repo-README.md'));
+    await page.waitForSelector('.mv-article');
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+  });
+  after(async () => {
+    await page?.close();
+  });
+
+  test('the document root is rtl although Latin letters win the letter count', async () => {
+    const info = await page.evaluate(() => {
+      const text = document.querySelector('.mv-article').textContent;
+      return {
+        dir: document.querySelector('.mv-article').getAttribute('dir'),
+        rootDir: document.querySelector('.mv-root').getAttribute('dir'),
+        htmlDir: document.documentElement.dir,
+        rtlLetters: (text.match(/[\u0600-\u06FF]/g) || []).length,
+        latinLetters: (text.match(/[A-Za-z]/g) || []).length,
+      };
+    });
+    assert.equal(info.dir, 'rtl');
+    assert.equal(info.rootDir, 'rtl');
+    assert.equal(info.htmlDir, 'rtl');
+    assert.ok(info.latinLetters > info.rtlLetters, `this README is the regression case: it has more Latin (${info.latinLetters}) than Persian (${info.rtlLetters}) letters`);
+  });
+
+  test('the tie heading "نصب در Opera" computes rtl', async () => {
+    const dir = await page.evaluate(() => {
+      const h = [...document.querySelectorAll('.mv-article h2')].find((x) => x.textContent === 'نصب در Opera');
+      return getComputedStyle(h).direction;
+    });
+    assert.equal(dir, 'rtl');
+  });
+
+  test('every Persian h2 is rtl, the English h2 and the English section are ltr', async () => {
+    const info = await page.evaluate(() => {
+      const article = document.querySelector('.mv-article');
+      const h2s = [...article.querySelectorAll('h2')];
+      const english = h2s.find((h) => h.textContent === 'English');
+      const section = [];
+      for (let n = english.nextElementSibling; n; n = n.nextElementSibling) section.push(n);
+      return {
+        englishDir: getComputedStyle(english).direction,
+        persian: h2s.filter((h) => h !== english).map((h) => [h.textContent, getComputedStyle(h).direction]),
+        paragraphs: section.filter((n) => n.tagName === 'P').map((p) => [p.textContent.slice(0, 40), getComputedStyle(p).direction]),
+        items: section.filter((n) => n.tagName === 'UL').flatMap((u) => [...u.children].map((li) => [li.textContent.slice(0, 40), getComputedStyle(li).direction])),
+      };
+    });
+    assert.equal(info.englishDir, 'ltr');
+    assert.ok(info.persian.length >= 5);
+    for (const [text, dir] of info.persian) assert.equal(dir, 'rtl', text);
+    assert.ok(info.paragraphs.length >= 2, 'the English section has paragraphs');
+    assert.ok(info.items.length >= 5, 'the English section has list items');
+    for (const [text, dir] of [...info.paragraphs, ...info.items]) assert.equal(dir, 'ltr', text);
+  });
+
+  test('the toolbar labels are Persian', async () => {
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-raw"]').innerText(), 'متن خام');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-toc"]').innerText(), 'فهرست');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-refresh"]').innerText(), 'تازه‌سازی خودکار');
+    assert.equal(await page.locator('.mv-theme span').innerText(), 'پوسته');
+  });
+});
+
+// Every flowchart label must lie inside the box mermaid reserved for it (foreignObject clips the rest).
+async function assertLabelsFit(page) {
+  const nodes = await page.evaluate(() =>
+    [...document.querySelectorAll('.mv-mermaid g.node')].map((n) => {
+      const shape = n.querySelector('rect, polygon, path.label-container, .label-container');
+      const fo = n.querySelector('foreignObject');
+      const label = fo ? fo.firstElementChild : n.querySelector('text');
+      const box = (fo || label).getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      const text = range.getBoundingClientRect();
+      const s = shape.getBoundingClientRect();
+      const l = label.getBoundingClientRect();
+      return {
+        text: label.textContent.trim().slice(0, 30),
+        shapeW: s.width,
+        labelW: l.width,
+        scrollW: label.scrollWidth,
+        clientW: label.clientWidth,
+        // the text must lie inside the box mermaid reserved for it (foreignObject clips the rest)
+        overflow: { left: box.left - text.left, right: text.right - box.right, top: box.top - text.top, bottom: text.bottom - box.bottom },
+      };
+    }),
+  );
+  assert.ok(nodes.length >= 4, 'flowchart nodes found');
+  for (const n of nodes) {
+    assert.ok(n.labelW <= n.shapeW + 0.5, `label wider than its shape: ${JSON.stringify(n)}`);
+    assert.ok(n.scrollW <= n.clientW + 1, `label scrollWidth > clientWidth: ${JSON.stringify(n)}`);
+    for (const [side, v] of Object.entries(n.overflow)) {
+      assert.ok(v <= 1, `label text is cut off at the ${side}: ${JSON.stringify(n)}`);
+    }
+  }
+}
+
 describe('mermaid in an RTL document', () => {
   let page;
 
@@ -393,36 +501,7 @@ describe('mermaid in an RTL document', () => {
   });
 
   test('no node label is clipped or wider than its shape', async () => {
-    const nodes = await page.evaluate(() =>
-      [...document.querySelectorAll('.mv-mermaid g.node')].map((n) => {
-        const shape = n.querySelector('rect, polygon, path.label-container, .label-container');
-        const fo = n.querySelector('foreignObject');
-        const label = fo ? fo.firstElementChild : n.querySelector('text');
-        const box = (fo || label).getBoundingClientRect();
-        const range = document.createRange();
-        range.selectNodeContents(label);
-        const text = range.getBoundingClientRect();
-        const s = shape.getBoundingClientRect();
-        const l = label.getBoundingClientRect();
-        return {
-          text: label.textContent.trim().slice(0, 30),
-          shapeW: s.width,
-          labelW: l.width,
-          scrollW: label.scrollWidth,
-          clientW: label.clientWidth,
-          // the text must lie inside the box mermaid reserved for it (foreignObject clips the rest)
-          overflow: { left: box.left - text.left, right: text.right - box.right, top: box.top - text.top, bottom: text.bottom - box.bottom },
-        };
-      }),
-    );
-    assert.ok(nodes.length >= 4, 'flowchart nodes found');
-    for (const n of nodes) {
-      assert.ok(n.labelW <= n.shapeW + 0.5, `label wider than its shape: ${JSON.stringify(n)}`);
-      assert.ok(n.scrollW <= n.clientW + 1, `label scrollWidth > clientWidth: ${JSON.stringify(n)}`);
-      for (const [side, v] of Object.entries(n.overflow)) {
-        assert.ok(v <= 1, `label text is cut off at the ${side}: ${JSON.stringify(n)}`);
-      }
-    }
+    await assertLabelsFit(page);
   });
 
   test('screenshot', async () => {
@@ -861,6 +940,270 @@ describe('theme and auto-refresh', () => {
     assert.equal(await keywordColor(page), rgb(monokai.syntax.keyword));
     assert.equal(await page.locator('[data-action="theme"]').inputValue(), 'monokai');
     assert.deepEqual(await page.evaluate(() => [...window.__bgs]), [rgb(monokai.page.bg)]);
+    await page.close();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// fonts
+
+const BUNDLED = FONTS.filter((f) => f.family);
+const fontShotDirs = [join(artifacts, 'fonts'), ...(process.env.MV_FONT_SHOT_DIR ? [process.env.MV_FONT_SHOT_DIR] : [])];
+const pickFont = (page, id) => page.selectOption('[data-action="font"]', id);
+const firstFamily = (page, selector) => page.evaluate((sel) => getComputedStyle(document.querySelector(sel)).fontFamily.split(',')[0].trim().replace(/^"|"$/g, ''), selector);
+const PERSIAN_P = '.mv-article > p:first-of-type';
+const CODE_COMMENT = '.mv-article pre code.language-js .hljs-comment';
+
+/** The fonts the browser really used for an element, from the CDP platform-font report. */
+async function platformFonts(page, selector) {
+  const cdp = await context.newCDPSession(page);
+  try {
+    await cdp.send('DOM.enable');
+    await cdp.send('CSS.enable');
+    const { root: doc } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: doc.nodeId, selector });
+    return (await cdp.send('CSS.getPlatformFontsForNode', { nodeId })).fonts;
+  } finally {
+    await cdp.detach();
+  }
+}
+
+/** Wait until the chosen font's file is loaded and the diagrams were drawn with it. */
+async function settleFont(page, id) {
+  const font = FONTS.find((f) => f.id === id);
+  if (font.family) {
+    await page.evaluate((family) => document.fonts.load(`16px "${family}"`, 'سلام'), font.family);
+  }
+  const marker = fontStack(id).split(',')[0].replace(/"/g, '');
+  await page.waitForFunction(
+    (m) => {
+      const styles = [...document.querySelectorAll('.mv-mermaid svg style')];
+      return styles.length > 0 && styles.every((st) => st.textContent.includes(m));
+    },
+    marker,
+    { timeout: 15000 },
+  );
+  await page.evaluate(() => document.fonts.ready);
+}
+
+describe('fonts', () => {
+  let page;
+
+  before(async () => {
+    await resetStorage();
+    ({ page } = await open('/sample.md'));
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    await page.waitForSelector('.mv-mermaid-error', { timeout: 30000 });
+    await page.evaluate(() => document.fonts.ready);
+  });
+  after(async () => {
+    await page?.close();
+    await resetStorage();
+  });
+
+  test('every bundled font file is served from the extension', async () => {
+    const [sw] = context.serviceWorkers();
+    const extId = new URL(sw.url()).host;
+    const results = await page.evaluate(
+      ([id, files]) => Promise.all(files.map((f) => fetch(`chrome-extension://${id}/fonts/${f}`).then((r) => r.blob().then((b) => [f, r.status, b.size])))),
+      [extId, BUNDLED.flatMap((f) => f.files.map((x) => x.file))],
+    );
+    assert.equal(results.length, BUNDLED.reduce((n, f) => n + f.files.length, 0));
+    for (const [f, status, size] of results) assert.ok(status === 200 && size > 10000, `${f}: ${status} ${size}`);
+  });
+
+  test('the picker lists the fonts under their own names, labelled in Persian for an RTL document', async () => {
+    const opts = await page.locator('[data-action="font"] option').evaluateAll((os) => os.map((o) => [o.value, o.textContent]));
+    assert.deepEqual(opts.map((o) => o[0]), FONTS.map((f) => f.id));
+    assert.deepEqual(opts.map((o) => o[1]), Object.values(FONT_LABELS));
+    assert.equal(await page.locator('.mv-font span').innerText(), 'فونت');
+    assert.equal(await page.locator('[data-action="font"]').inputValue(), DEFAULT_FONT);
+    assert.equal(await page.locator('.mv-theme span').innerText(), 'پوسته', 'the theme picker is still there');
+  });
+
+  for (const f of FONTS) {
+    test(`${f.id}: Persian text uses it (computed font-family and the browser's real platform font), in code too`, async () => {
+      await pickFont(page, f.id);
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.mvFont), f.id);
+      await settleFont(page, f.id);
+      if (f.family) {
+        assert.equal(await firstFamily(page, PERSIAN_P), f.family);
+        assert.equal(await firstFamily(page, '.mv-article h1'), f.family);
+        assert.match(await page.evaluate((sel) => getComputedStyle(document.querySelector(sel)).fontFamily, CODE_COMMENT), new RegExp(`^"${f.family} Code", `));
+        for (const sel of [PERSIAN_P, '.mv-article h1', CODE_COMMENT]) {
+          const fonts = await platformFonts(page, sel);
+          assert.ok(
+            fonts.some((x) => x.familyName.includes(f.match) && x.isCustomFont),
+            `${f.id} ${sel}: platform fonts ${JSON.stringify(fonts)}`,
+          );
+        }
+        assert.ok(await page.evaluate((fam) => [...document.fonts].some((x) => x.family.replaceAll('"', '') === fam && x.status === 'loaded'), f.family), `${f.family} is loaded`);
+      } else {
+        assert.equal(await firstFamily(page, PERSIAN_P), 'Tahoma');
+        for (const sel of [PERSIAN_P, CODE_COMMENT]) {
+          const fonts = await platformFonts(page, sel);
+          assert.ok(fonts.length > 0 && fonts.every((x) => !x.isCustomFont), `system font: ${JSON.stringify(fonts)}`);
+        }
+      }
+      // Latin code stays monospace in every font, and code is still ltr
+      const code = await page.evaluate(() => {
+        const c = document.querySelector('.mv-article pre code.language-js');
+        const probe = document.createElement('span');
+        probe.textContent = 'iiiiiiiiii';
+        probe.style.whiteSpace = 'pre';
+        c.append(probe);
+        const narrow = probe.getBoundingClientRect().width;
+        probe.textContent = 'MMMMMMMMMM';
+        const wide = probe.getBoundingClientRect().width;
+        probe.remove();
+        return { dir: getComputedStyle(c).direction, narrow, wide };
+      });
+      assert.equal(code.dir, 'ltr');
+      assert.ok(Math.abs(code.narrow - code.wide) < 0.5, `Latin letters in code are monospace (${code.narrow} vs ${code.wide})`);
+      // a picture of the sample document in this font
+      await page.evaluate(() => scrollTo(0, 0));
+      for (const dir of fontShotDirs) {
+        await mkdir(dir, { recursive: true });
+        await page.screenshot({ path: join(dir, `${f.id}.png`), fullPage: true });
+      }
+    });
+  }
+
+  test('the toolbar and the document keep working in the last font (raw toggle)', async () => {
+    await page.locator('.mv-btn[data-action="toggle-raw"]').click();
+    assert.equal(await page.locator('.mv-raw').isVisible(), true);
+    await page.locator('.mv-btn[data-action="toggle-raw"]').click();
+    await pickFont(page, DEFAULT_FONT);
+    await settleFont(page, DEFAULT_FONT);
+  });
+});
+
+describe('mermaid label fit in every font', () => {
+  let page;
+
+  before(async () => {
+    await resetStorage();
+    ({ page } = await open('/mermaid-rtl.md'));
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    await page.evaluate(() => document.fonts.ready);
+  });
+  after(async () => {
+    await page?.close();
+    await resetStorage();
+  });
+
+  for (const f of FONTS) {
+    test(`${f.id}: no node label is clipped or wider than its shape, and the diagram was drawn again`, async () => {
+      await pickFont(page, f.id);
+      await settleFont(page, f.id);
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.mv-mermaid')).direction), 'ltr');
+      await assertLabelsFit(page);
+      const bad = await page.evaluate(() =>
+        [...document.querySelectorAll('.mv-mermaid g.node foreignObject')].flatMap((fo) => (fo.firstElementChild.scrollWidth > fo.firstElementChild.clientWidth + 1 ? [fo.textContent] : [])),
+      );
+      assert.deepEqual(bad, []);
+      assert.equal(await page.locator('body > [id^="mv-mermaid-"], body > [id^="dmv-mermaid-"]').count(), 0, 'no leftover diagram containers');
+    });
+  }
+});
+
+describe('font storage and sync', () => {
+  before(resetStorage);
+  after(resetStorage);
+
+  test('the choice persists after a reload and is applied on the very first render', async () => {
+    const sahel = FONTS.find((f) => f.id === 'sahel');
+    const { page } = await open('/other.md');
+    await page.waitForSelector('.mv-article h1');
+    assert.equal(await page.locator('.mv-font span').innerText(), 'Font', 'English label for an LTR document');
+    await pickFont(page, 'sahel');
+    await page.waitForFunction(() => document.documentElement.dataset.mvFont === 'sahel');
+    const [sw] = context.serviceWorkers();
+    assert.equal(await sw.evaluate(() => chrome.storage.local.get('mvFont').then((v) => v.mvFont)), 'sahel');
+    await page.addInitScript(() => {
+      window.__events = [];
+      new MutationObserver((records) => {
+        for (const r of records) {
+          for (const n of r.addedNodes) {
+            if (n.classList && n.classList.contains('mv-root')) window.__events.push(['root', document.documentElement.dataset.mvFont]);
+          }
+        }
+      }).observe(document, { childList: true, subtree: true });
+      new MutationObserver(() => {
+        if (document.documentElement.dataset.mvFont && !window.__fontAttrAt) window.__fontAttrAt = document.querySelector('.mv-root') ? 'after-root' : 'before-root';
+      }).observe(document, { attributes: true, subtree: true, attributeFilter: ['data-mv-font'] });
+    });
+    await page.reload();
+    await page.waitForSelector('.mv-article h1');
+    assert.equal(await page.locator('[data-action="font"]').inputValue(), 'sahel');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.mvFont), 'sahel');
+    const events = await page.evaluate(() => ({ events: window.__events, at: window.__fontAttrAt }));
+    assert.deepEqual(events.events.find((e) => e[0] === 'root'), ['root', 'sahel'], 'the font was set before the viewer was built');
+    assert.equal(events.at, 'before-root', 'early.js set data-mv-font before the first paint of the viewer');
+    // the first Persian text of a new page is already in the stored font
+    await page.evaluate(() => { document.querySelector('.mv-article').insertAdjacentHTML('beforeend', '<p dir="rtl" id="fa">سلام</p>'); });
+    assert.equal(await firstFamily(page, '#fa'), sahel.family);
+    await page.close();
+  });
+
+  test('a font picked in one tab is applied live in another open tab, diagrams included', async () => {
+    const a = (await open('/sample.md')).page;
+    const b = (await open('/sample.md')).page;
+    for (const p of [a, b]) await p.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    assert.equal(await a.locator('[data-action="font"]').inputValue(), 'sahel', 'stored choice from the previous test');
+    await pickFont(a, 'estedad');
+    await b.waitForFunction(() => document.documentElement.dataset.mvFont === 'estedad', null, { timeout: 5000 });
+    assert.equal(await b.locator('[data-action="font"]').inputValue(), 'estedad');
+    await settleFont(b, 'estedad');
+    assert.equal(await firstFamily(b, PERSIAN_P), 'Estedad MV');
+    // a new tab starts with it, too
+    const c = (await open('/other.md')).page;
+    await c.waitForSelector('.mv-article h1');
+    assert.equal(await c.evaluate(() => document.documentElement.dataset.mvFont), 'estedad');
+    assert.equal(await c.locator('[data-action="font"]').inputValue(), 'estedad');
+    for (const p of [a, b, c]) await p.close();
+  });
+
+  test('an unknown stored value falls back to the default font', async () => {
+    const [sw] = context.serviceWorkers();
+    await sw.evaluate(() => chrome.storage.local.set({ mvFont: 'iransans' }));
+    const { page } = await open('/other.md');
+    await page.waitForSelector('.mv-article h1');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.mvFont), DEFAULT_FONT);
+    assert.equal(await page.locator('[data-action="font"]').inputValue(), DEFAULT_FONT);
+    await page.close();
+  });
+});
+
+describe('font and auto-refresh', () => {
+  before(resetStorage);
+  after(resetStorage);
+
+  test('a refreshed document keeps the font, its diagrams are drawn in it and the page does not flip back', async () => {
+    const doc = (title) => `# ${title}\n\nیک پاراگراف فارسی برای بررسی فونت.\n\n\`\`\`js\n// این یک توضیح فارسی است\nfunction f() { return 1; }\n\`\`\`\n\n\`\`\`mermaid\nflowchart LR\n  A[شروع] --> B[پایان]\n\`\`\`\n`;
+    live.set('/live-font.md', doc('Font one'));
+    const { page } = await open('/live-font.md');
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    await pickFont(page, 'shabnam');
+    await settleFont(page, 'shabnam');
+    await page.evaluate(() => {
+      window.__fams = new Set();
+      const tick = () => {
+        window.__fams.add(getComputedStyle(document.querySelector('.mv-article p')).fontFamily.split(',')[0]);
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    live.set('/live-font.md', doc('Font two'));
+    await waitH1(page, 'Font two', 3000);
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    await settleFont(page, 'shabnam');
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.mvFont), 'shabnam');
+    assert.equal(await firstFamily(page, '.mv-article p'), 'Shabnam MV');
+    assert.equal(await page.locator('[data-action="font"]').inputValue(), 'shabnam');
+    assert.deepEqual(await page.evaluate(() => [...window.__fams]), ['"Shabnam MV"']);
+    const fonts = await platformFonts(page, '.mv-article p');
+    assert.ok(fonts.some((x) => /Shabnam/.test(x.familyName) && x.isCustomFont), JSON.stringify(fonts));
     await page.close();
   });
 });

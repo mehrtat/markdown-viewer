@@ -98,6 +98,11 @@ function containerDirection(el) {
   return detectDirection(textOf(el, 'all'));
 }
 
+// A loose list item / cell whose text sits in a <p> child: the paragraph is the block that counts.
+function delegatesToParagraph(el) {
+  return el.tagName in PASS_THROUGH && [...el.children].some((c) => c.tagName === 'P' && !isExcluded(c));
+}
+
 function setDir(el, dir) {
   if (dir) el.setAttribute('dir', dir);
 }
@@ -126,15 +131,26 @@ export function applyDirections(root) {
     setDir(el, containerDirection(el));
   }
 
-  // 3. Leaf blocks: their own text only; neutral blocks inherit.
+  // 3. Leaf blocks: their own text only; neutral blocks inherit. The decided blocks are
+  //    tallied: they vote for the direction of the whole document.
+  let rtlBlocks = 0;
+  let ltrBlocks = 0;
   for (const el of root.querySelectorAll(LEAF_SELECTOR)) {
     if (isExcluded(el)) continue;
     if (el.tagName === 'DIV' && el.closest('.mv-mermaid')) continue;
-    setDir(el, detectDirection(textOf(el, 'own')));
+    const dir = detectDirection(textOf(el, 'own'));
+    setDir(el, dir);
+    if (!dir || delegatesToParagraph(el)) continue; // a loose item and its <p> are one block
+    if (dir === 'rtl') rtlBlocks += 1;
+    else ltrBlocks += 1;
   }
 
-  // 4. Whole document.
-  const docDir = detectDirection(textOf(root, 'all')) || 'ltr';
+  // 4. Whole document: the majority of decided blocks (a Persian document stays rtl although
+  //    paths, identifiers and an English section hold more Latin letters than Persian ones);
+  //    a tie falls back to the letter count.
+  let docDir;
+  if (rtlBlocks !== ltrBlocks) docDir = rtlBlocks > ltrBlocks ? 'rtl' : 'ltr';
+  else docDir = detectDirection(textOf(root, 'all')) || 'ltr';
   root.setAttribute('dir', docDir);
   return docDir;
 }

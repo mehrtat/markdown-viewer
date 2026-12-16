@@ -164,6 +164,53 @@ describe('applyDirections', () => {
     assert.equal(b.root.getAttribute('dir'), 'ltr');
   });
 
+  test('a Persian document whose Latin letters dominate is rtl by blocks, and a tie heading computes rtl', () => {
+    const english = 'This closing section is written in English and it is intentionally long, so that it holds more letters than every Persian block of the document taken together. '.repeat(6);
+    const { root, doc } = render(
+      '<h1>نمایشگر مارک‌داون</h1>' +
+      '<p>این افزونه فایل‌ها را نمایش می‌دهد.</p>' +
+      '<h2>ساخت</h2>' +
+      '<p>فایل <code>src/content.js</code> و <code>scripts/build.mjs</code> را ببینید.</p>' +
+      '<h2 id="tie">نصب در Opera</h2>' +
+      '<ul><li>پوشهٔ dist را انتخاب کنید</li><li>گزینهٔ Developer mode را روشن کنید</li></ul>' +
+      '<h2>English</h2>' +
+      `<p>${english}</p>`,
+    );
+    const letters = (s) => (s.match(/\p{L}/gu) || []).length;
+    const persian = [...root.querySelectorAll('h1, h2, p, li')].filter((e) => /[\u0600-\u06FF]/.test(e.textContent) && !/^English/.test(e.textContent) && !e.textContent.startsWith('This')).map((e) => e.textContent).join(' ');
+    assert.ok(letters(english) > letters(persian), 'the fixture must have more Latin than Persian letters');
+    assert.equal(applyDirections(root), 'rtl');
+    assert.equal(root.getAttribute('dir'), 'rtl');
+    assert.equal(root.querySelector('#tie').hasAttribute('dir'), false);
+    const view = doc.defaultView;
+    assert.equal(view.getComputedStyle(root.querySelector('#tie')).direction, 'rtl');
+    assert.equal(root.querySelector('p:last-child').getAttribute('dir'), 'ltr');
+  });
+
+  test('a document with more English blocks than Persian ones is ltr even if the Persian text is long', () => {
+    const { root } = render(
+      '<p>This is English one.</p><p>Another English paragraph.</p><p>And a third one here.</p>' +
+      '<p>یک پاراگراف فارسی بسیار بلند که حروف فراوانی دارد و از همهٔ بخش‌های انگلیسی بیشتر حرف دارد، چون سند باید بر پایهٔ شمار بلوک‌ها تصمیم بگیرد و نه شمار حرف‌ها.</p>',
+    );
+    assert.equal(applyDirections(root), 'ltr');
+  });
+
+  test('equal rtl and ltr block counts fall back to the letter count', () => {
+    const a = render('<p>یک سند فارسی با متن زیاد و طولانی</p><p>short</p>');
+    assert.equal(applyDirections(a.root), 'rtl');
+    const b = render('<p>An English document with lots of text in it</p><p>کوتاه</p>');
+    assert.equal(applyDirections(b.root), 'ltr');
+  });
+
+  test('a loose list item and its paragraph count as one block', () => {
+    // 2 Persian blocks (one loose item) against 1 English block: rtl by blocks although English has more letters
+    const { root } = render(
+      '<ul><li><p>مورد فارسی</p></li></ul><p>دومین بلوک فارسی</p>' +
+      '<p>One English paragraph that is much longer than the two Persian blocks put together, with many letters.</p>',
+    );
+    assert.equal(applyDirections(root), 'rtl');
+  });
+
   test('document without letters defaults to ltr', () => {
     const a = render('<p>1 2 3</p>');
     assert.equal(applyDirections(a.root), 'ltr');
