@@ -77,8 +77,9 @@ export async function renderMermaidBlocks(root) {
     } catch (err) {
       delete block.dataset.rendered;
       showError(block, source, err);
+      // mermaid may leave its temporary container (and an error svg) in <body>
+      document.getElementById(id)?.remove();
     }
-    document.getElementById(id)?.remove();
     document.getElementById('d' + id)?.remove();
   }
 }
