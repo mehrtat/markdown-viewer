@@ -1,7 +1,9 @@
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { execFile } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
@@ -18,6 +20,9 @@ let server;
 let base;
 let context;
 let userDataDir;
+// Fixtures that tests rewrite while the page is open: path -> body, and how often each path was requested.
+const live = new Map();
+const hits = new Map();
 
 before(async () => {
   assert.ok(existsSync(join(dist, 'manifest.json')), 'dist/ is missing: run `npm run build` first');
@@ -27,6 +32,12 @@ before(async () => {
       // A .md URL that is really HTML: must not be touched.
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end('<!doctype html><body><pre># not markdown</pre></body>');
+      return;
+    }
+    hits.set(url.pathname, (hits.get(url.pathname) || 0) + 1);
+    if (live.has(url.pathname)) {
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(live.get(url.pathname));
       return;
     }
     try {
@@ -62,7 +73,10 @@ before(async () => {
 });
 
 after(async () => {
-  await context?.close();
+  // context.close() can hang after file:// pages were opened: give it a moment, then kill the browser.
+  await Promise.race([context?.close(), new Promise((r) => setTimeout(r, 10000))]);
+  if (userDataDir) await new Promise((r) => execFile('pkill', ['-9', '-f', userDataDir], () => r()));
+  server?.closeAllConnections?.();
   await new Promise((r) => (server ? server.close(r) : r()));
   if (userDataDir) await rm(userDataDir, { recursive: true, force: true });
 });
@@ -391,6 +405,200 @@ describe('mermaid in an RTL document', () => {
   test('screenshot', async () => {
     await mkdir(artifacts, { recursive: true });
     await page.locator('.mv-mermaid').screenshot({ path: join(artifacts, 'mermaid-rtl.png') });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// auto-refresh
+
+const md = (title, extra = '') => `# ${title}\n\nA paragraph.\n${extra}`;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitH1 = (page, text, timeout = 3000) => page.waitForFunction((t) => document.querySelector('.mv-article h1')?.textContent === t, text, { timeout });
+
+async function resetStorage() {
+  const [sw] = context.serviceWorkers();
+  await sw.evaluate(() => chrome.storage.local.clear());
+}
+
+describe('auto-refresh over http', () => {
+  before(resetStorage);
+
+  test('the page re-renders by itself within 3 seconds when the served file changes', async () => {
+    live.set('/live-basic.md', md('First title'));
+    const { page } = await open('/live-basic.md');
+    await page.waitForSelector('.mv-article h1');
+    assert.equal(await page.title(), 'First title');
+    live.set('/live-basic.md', md('Second title', '\n## New section\n\nنوشتهٔ تازه\n'));
+    await waitH1(page, 'Second title', 3000);
+    assert.equal(await page.title(), 'Second title');
+    assert.equal(await page.locator('.mv-article h2').count(), 1);
+    assert.match(await page.locator('.mv-raw').innerText(), /New section/);
+    await page.close();
+  });
+
+  test('scroll position and toolbar state survive a refresh', async () => {
+    const body = (tail) => '# Long\n\n' + Array.from({ length: 60 }, (_, i) => `## Section ${i}\n\nParagraph ${i} ${'lorem ipsum '.repeat(20)}\n`).join('\n') + `\n${tail}\n`;
+    live.set('/live-scroll.md', body('the end v1'));
+    const { page } = await open('/live-scroll.md');
+    await page.waitForSelector('.mv-article h1');
+    await page.locator('.mv-btn[data-action="toggle-toc"]').click(); // TOC open
+    await page.evaluate(() => scrollTo(0, 1500));
+    const before = await page.evaluate(() => scrollY);
+    assert.ok(before > 1000, `scrolled to ${before}`);
+    // Watch every frame during the refresh: the article must never disappear and the scroll must not jump.
+    await page.evaluate(() => {
+      window.__frames = { n: 0, missing: 0, jump: 0 };
+      const start = scrollY;
+      const tick = () => {
+        const a = document.querySelector('.mv-article');
+        window.__frames.n += 1;
+        if (!a || a.offsetHeight === 0) window.__frames.missing += 1;
+        if (Math.abs(scrollY - start) > 2) window.__frames.jump += 1;
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+    live.set('/live-scroll.md', body('the end v2').replace('# Long', '# Long changed'));
+    await waitH1(page, 'Long changed', 3000);
+    const after = await page.evaluate(() => scrollY);
+    assert.ok(Math.abs(after - before) <= 5, `scrollY ${before} -> ${after}`);
+    const frames = await page.evaluate(() => window.__frames);
+    assert.ok(frames.n > 3);
+    assert.equal(frames.missing, 0, 'the article was missing in some frame (flicker)');
+    assert.equal(frames.jump, 0, 'the scroll position jumped in some frame');
+    assert.equal(await page.locator('.mv-toc').isVisible(), true, 'TOC stays open');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-toc"]').getAttribute('aria-expanded'), 'true');
+    assert.ok((await page.locator('.mv-toc a').count()) > 50, 'TOC was rebuilt');
+    // raw view stays raw
+    await page.locator('.mv-btn[data-action="toggle-raw"]').click();
+    assert.equal(await page.locator('.mv-raw').isVisible(), true);
+    live.set('/live-scroll.md', body('the end v3').replace('# Long', '# Long again'));
+    await page.waitForFunction(() => /Long again/.test(document.querySelector('.mv-raw').textContent), null, { timeout: 3000 });
+    assert.equal(await page.locator('.mv-raw').isVisible(), true, 'raw view stays raw');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-raw"]').getAttribute('aria-pressed'), 'true');
+    await page.close();
+  });
+
+  test('nothing re-renders while the content is unchanged (but the file is still being polled)', async () => {
+    live.set('/live-same.md', md('Stable'));
+    const { page } = await open('/live-same.md');
+    await page.waitForSelector('.mv-article h1');
+    await page.evaluate(() => { document.querySelector('.mv-article').dataset.marker = 'kept'; });
+    const hitsBefore = hits.get('/live-same.md');
+    await sleep(3500);
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-article').dataset.marker), 'kept');
+    assert.ok(hits.get('/live-same.md') - hitsBefore >= 2, `polled ${hits.get('/live-same.md') - hitsBefore} times in 3.5s`);
+    await page.close();
+  });
+
+  test('direction and mermaid are applied again to the new text', async () => {
+    live.set('/live-dir.md', '# English only\n\nJust English text here.\n');
+    const { page } = await open('/live-dir.md');
+    await page.waitForSelector('.mv-article h1');
+    assert.equal(await page.evaluate(() => document.documentElement.dir), 'ltr');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-raw"]').innerText(), 'Raw');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-refresh"]').innerText(), 'Auto-refresh');
+    live.set('/live-dir.md', '# سند فارسی\n\nاین سند حالا فارسی است و نمودار دارد.\n\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n');
+    await waitH1(page, 'سند فارسی', 3000);
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    assert.equal(await page.evaluate(() => document.documentElement.dir), 'rtl');
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-article p').getAttribute('dir')), 'rtl');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.mv-mermaid')).direction), 'ltr');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-raw"]').innerText(), 'متن خام');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-refresh"]').innerText(), 'تازه‌سازی خودکار');
+    // an unchanged diagram is reused when only the text around it changes
+    const svgId = await page.evaluate(() => document.querySelector('.mv-mermaid svg').id);
+    live.set('/live-dir.md', '# سند فارسی ۲\n\nاین سند حالا فارسی است و نمودار دارد.\n\n```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n');
+    await waitH1(page, 'سند فارسی ۲', 3000);
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-mermaid svg').id), svgId);
+    await page.close();
+  });
+
+  test('the toggle stops and resumes refreshing and is remembered', async () => {
+    live.set('/live-toggle.md', md('Toggle one'));
+    const { page } = await open('/live-toggle.md');
+    await page.waitForSelector('.mv-article h1');
+    const btn = page.locator('.mv-btn[data-action="toggle-refresh"]');
+    await page.waitForFunction(() => document.querySelector('[data-action="toggle-refresh"]').getAttribute('aria-pressed') === 'true');
+    await btn.click();
+    assert.equal(await btn.getAttribute('aria-pressed'), 'false');
+    const hitsBefore = hits.get('/live-toggle.md');
+    live.set('/live-toggle.md', md('Toggle two'));
+    await sleep(3000);
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-article h1').textContent), 'Toggle one', 'off: no refresh');
+    assert.equal(hits.get('/live-toggle.md'), hitsBefore, 'off: no polling at all');
+    // remembered across a reload
+    await page.reload();
+    await page.waitForSelector('.mv-article h1');
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-article h1').textContent), 'Toggle two');
+    await page.waitForFunction(() => document.querySelector('[data-action="toggle-refresh"]').getAttribute('aria-pressed') === 'false');
+    live.set('/live-toggle.md', md('Toggle three'));
+    await sleep(2500);
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-article h1').textContent), 'Toggle two', 'still off after reload');
+    // on again: refreshes at once
+    await btn.click();
+    await waitH1(page, 'Toggle three', 3000);
+    await page.close();
+    await resetStorage();
+  });
+
+  test('a failing server keeps the page as it is and it recovers afterwards', async () => {
+    live.set('/live-gone.md', md('Still here'));
+    const { page, consoleErrors } = await open('/live-gone.md');
+    await page.waitForSelector('.mv-article h1');
+    live.delete('/live-gone.md'); // now a 404
+    await sleep(2500);
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-article h1').textContent), 'Still here');
+    live.set('/live-gone.md', md('Back again'));
+    await waitH1(page, 'Back again', 8000);
+    assert.deepEqual(consoleErrors, []);
+    await page.close();
+  });
+});
+
+describe('auto-refresh over file://', () => {
+  let dir;
+  let file;
+
+  before(async () => {
+    await resetStorage();
+    dir = await mkdtemp(join(tmpdir(), 'mv-file-'));
+    file = join(dir, 'doc.md');
+    await copyFile(join(fixtures, 'other.md'), file);
+    // Grant "Allow access to file URLs" the way the user would, through chrome://extensions.
+    let [sw] = context.serviceWorkers();
+    if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 15000 });
+    const id = new URL(sw.url()).host;
+    const ext = await context.newPage();
+    await ext.goto('chrome://extensions');
+    const res = await ext.evaluate(
+      (extensionId) => new Promise((resolve) => chrome.developerPrivate.updateExtensionConfiguration({ extensionId, fileAccess: true }, () => resolve('ok'))),
+      id,
+    );
+    assert.equal(res, 'ok');
+    await ext.close();
+  });
+  after(async () => {
+    if (dir) await rm(dir, { recursive: true, force: true });
+  });
+
+  test('a local file is rendered and re-rendered when it changes on disk', async () => {
+    await writeFile(file, '# File one\r\n\r\nLine endings are CRLF here.\r\n');
+    const page = await context.newPage();
+    let rendered = false;
+    for (let attempt = 0; attempt < 3 && !rendered; attempt += 1) {
+      await page.goto(pathToFileURL(file).href);
+      rendered = await page.waitForSelector('.mv-article h1', { timeout: 5000 }).then(() => true, () => false);
+    }
+    assert.ok(rendered, 'the content script ran on the file:// page');
+    assert.equal(await page.title(), 'File one');
+    await page.evaluate(() => { document.querySelector('.mv-article').dataset.marker = 'kept'; });
+    await sleep(2500);
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-article').dataset.marker), 'kept', 'CRLF file: unchanged content does not re-render');
+    await writeFile(file, '# File two\n\nChanged on disk.\n');
+    await waitH1(page, 'File two', 3000);
+    assert.equal(await page.title(), 'File two');
+    await page.close();
   });
 });
 
