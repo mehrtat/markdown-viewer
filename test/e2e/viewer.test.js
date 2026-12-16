@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
+import { THEMES, THEME_LABELS, mermaidThemeVariables } from '../../src/themes.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const dist = join(root, 'dist');
@@ -647,6 +648,219 @@ describe('English document', () => {
     assert.equal(await page.evaluate(() => document.documentElement.dir), 'ltr');
     assert.equal(await page.locator('.mv-btn[data-action="toggle-raw"]').innerText(), 'Raw');
     assert.equal(await page.locator('.mv-btn[data-action="toggle-toc"]').count(), 0);
+    await page.close();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// themes
+
+const rgb = (hex) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+// Optional second place for the per-theme screenshots (the default is test/artifacts/themes).
+const shotDirs = [join(artifacts, 'themes'), ...(process.env.MV_SHOT_DIR ? [process.env.MV_SHOT_DIR] : [])];
+const pickTheme = (page, id) => page.selectOption('[data-action="theme"]', id);
+const bodyBg = (page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+const keywordColor = (page) => page.evaluate(() => getComputedStyle(document.querySelector('.mv-article pre code.language-js .hljs-keyword')).color);
+const nodeFill = (page) => page.evaluate(() => {
+  const r = document.querySelector('.mv-mermaid svg .node rect, .mv-mermaid svg .node polygon, .mv-mermaid svg .node path');
+  return r ? getComputedStyle(r).fill : null;
+});
+const waitFill = (page, hex, timeout = 20000) => page.waitForFunction(
+  (want) => {
+    const r = document.querySelector('.mv-mermaid svg .node rect, .mv-mermaid svg .node polygon, .mv-mermaid svg .node path');
+    return !!r && getComputedStyle(r).fill === want;
+  },
+  rgb(hex),
+  { timeout },
+);
+
+describe('themes', () => {
+  let page;
+
+  before(async () => {
+    await resetStorage();
+    ({ page } = await open('/sample.md'));
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    await page.waitForSelector('.mv-mermaid-error', { timeout: 30000 });
+    await page.evaluate(() => document.fonts.ready);
+  });
+  after(async () => {
+    await page?.close();
+    await resetStorage();
+  });
+
+  test('the picker lists auto and the nine themes with English names, labelled in Persian for an RTL document', async () => {
+    const opts = await page.locator('[data-action="theme"] option').evaluateAll((os) => os.map((o) => [o.value, o.textContent]));
+    assert.deepEqual(opts.map((o) => o[0]), ['auto', ...THEMES.map((t) => t.id)]);
+    assert.deepEqual(opts.map((o) => o[1]), Object.values(THEME_LABELS));
+    assert.equal(await page.locator('.mv-theme span').innerText(), 'پوسته');
+    assert.equal(await page.locator('[data-action="theme"]').inputValue(), 'auto');
+  });
+
+  for (const t of THEMES) {
+    test(`${t.id}: page colours, code colours and diagram fill follow the theme`, async () => {
+      await page.emulateMedia({ colorScheme: 'light' });
+      await pickTheme(page, t.id);
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.mvTheme), t.id);
+      assert.equal(await bodyBg(page), rgb(t.page.bg));
+      assert.equal(await page.evaluate(() => getComputedStyle(document.body).color), rgb(t.page.fg));
+      assert.equal(await keywordColor(page), rgb(t.syntax.keyword));
+      assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.mv-article pre')).backgroundColor), rgb(t.page.codeBg));
+      assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), t.dark ? 'dark' : 'light');
+      // the diagram is drawn again with the theme's primaryColor
+      await waitFill(page, mermaidThemeVariables(t, 'x').primaryColor);
+      assert.equal(await page.locator('.mv-mermaid-error').count(), 1, 'the broken diagram still shows its error box');
+      const err = await page.evaluate(() => {
+        const box = document.querySelector('.mv-mermaid-error');
+        const cs = getComputedStyle(box);
+        return { bg: cs.backgroundColor, fg: cs.color };
+      });
+      assert.deepEqual(err, { bg: rgb(t.page.errorBg), fg: rgb(t.page.errorFg) });
+      // the chosen theme is readable on screen: keep a picture of it
+      await page.evaluate(async () => { await document.fonts.ready; scrollTo(0, 0); });
+      for (const dir of shotDirs) {
+        await mkdir(dir, { recursive: true });
+        await page.screenshot({ path: join(dir, `${t.id}.png`), fullPage: true });
+      }
+    });
+  }
+
+  test('no leftover diagram containers pile up in <body> after many theme changes', async () => {
+    assert.equal(await page.locator('body > [id^="mv-mermaid-"], body > [id^="dmv-mermaid-"]').count(), 0);
+  });
+
+  test('auto follows prefers-color-scheme live, and fixed themes ignore it', async () => {
+    const gl = THEMES.find((t) => t.id === 'github-light');
+    const gd = THEMES.find((t) => t.id === 'github-dark');
+    await pickTheme(page, 'auto');
+    await page.emulateMedia({ colorScheme: 'light' });
+    await waitFill(page, mermaidThemeVariables(gl, 'x').primaryColor);
+    assert.equal(await bodyBg(page), rgb(gl.page.bg));
+    assert.equal(await keywordColor(page), rgb(gl.syntax.keyword));
+    for (const dir of shotDirs) await page.screenshot({ path: join(dir, 'auto-light.png'), fullPage: true });
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await waitFill(page, mermaidThemeVariables(gd, 'x').primaryColor);
+    assert.equal(await bodyBg(page), rgb(gd.page.bg));
+    assert.equal(await keywordColor(page), rgb(gd.syntax.keyword));
+    for (const dir of shotDirs) await page.screenshot({ path: join(dir, 'auto-dark.png'), fullPage: true });
+    // a fixed theme does not move with the system
+    const dracula = THEMES.find((t) => t.id === 'dracula');
+    await pickTheme(page, 'dracula');
+    await waitFill(page, mermaidThemeVariables(dracula, 'x').primaryColor);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await sleep(500);
+    assert.equal(await bodyBg(page), rgb(dracula.page.bg));
+    assert.equal(await nodeFill(page), rgb(mermaidThemeVariables(dracula, 'x').primaryColor));
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await pickTheme(page, 'auto');
+    await waitFill(page, mermaidThemeVariables(gd, 'x').primaryColor);
+    await page.emulateMedia({ colorScheme: 'light' });
+    await waitFill(page, mermaidThemeVariables(gl, 'x').primaryColor);
+  });
+
+  test('the diagram text stays inside its node in every theme (label fit)', async () => {
+    for (const t of THEMES) {
+      await pickTheme(page, t.id);
+      await waitFill(page, mermaidThemeVariables(t, 'x').primaryColor);
+      const bad = await page.evaluate(() =>
+        [...document.querySelectorAll('.mv-mermaid g.node')].flatMap((n) => {
+          const fo = n.querySelector('foreignObject');
+          if (!fo) return [];
+          const label = fo.firstElementChild;
+          return label.scrollWidth > label.clientWidth + 1 ? [label.textContent] : [];
+        }),
+      );
+      assert.deepEqual(bad, [], t.id);
+    }
+    await pickTheme(page, 'auto');
+  });
+});
+
+describe('theme storage and sync', () => {
+  before(resetStorage);
+  after(resetStorage);
+
+  test('the choice persists after a reload and is applied on the very first render', async () => {
+    const dracula = THEMES.find((t) => t.id === 'dracula');
+    const { page } = await open('/other.md');
+    await page.waitForSelector('.mv-article h1');
+    assert.equal(await page.locator('.mv-theme span').innerText(), 'Theme', 'English label for an LTR document');
+    await pickTheme(page, 'dracula');
+    await page.waitForFunction(() => document.documentElement.dataset.mvTheme === 'dracula');
+    const [sw] = context.serviceWorkers();
+    assert.equal(await sw.evaluate(() => chrome.storage.local.get('mvTheme').then((v) => v.mvTheme)), 'dracula');
+    // watch what happens while the next load builds the page
+    await page.addInitScript(() => {
+      window.__events = [];
+      new MutationObserver((records) => {
+        for (const r of records) {
+          for (const n of r.addedNodes) {
+            if (n.id === 'mv-early') window.__events.push(['early-style', n.textContent]);
+            if (n.classList && n.classList.contains('mv-root')) window.__events.push(['root', document.documentElement.dataset.mvTheme]);
+          }
+        }
+      }).observe(document, { childList: true, subtree: true });
+    });
+    await page.reload();
+    await page.waitForSelector('.mv-article h1');
+    // no waiting: the very first rendered state is already the stored theme
+    assert.equal(await bodyBg(page), rgb(dracula.page.bg));
+    assert.equal(await page.locator('[data-action="theme"]').inputValue(), 'dracula');
+    const events = await page.evaluate(() => window.__events);
+    assert.equal(events[0][0], 'early-style', `events: ${JSON.stringify(events)}`);
+    assert.match(events[0][1], new RegExp(`background:${dracula.page.bg}`));
+    assert.deepEqual(events.find((e) => e[0] === 'root'), ['root', 'dracula']);
+    await page.close();
+  });
+
+  test('a theme picked in one tab is applied live in another open tab, diagrams included', async () => {
+    const nord = THEMES.find((t) => t.id === 'nord');
+    const a = (await open('/sample.md')).page;
+    const b = (await open('/sample.md')).page;
+    for (const p of [a, b]) await p.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    assert.equal(await a.locator('[data-action="theme"]').inputValue(), 'dracula', 'stored choice from the previous test');
+    await pickTheme(a, 'nord');
+    await b.waitForFunction(() => document.documentElement.dataset.mvTheme === 'nord', null, { timeout: 5000 });
+    assert.equal(await bodyBg(b), rgb(nord.page.bg));
+    assert.equal(await b.locator('[data-action="theme"]').inputValue(), 'nord');
+    assert.equal(await keywordColor(b), rgb(nord.syntax.keyword));
+    await waitFill(b, mermaidThemeVariables(nord, 'x').primaryColor);
+    // a new tab starts with it, too
+    const c = (await open('/other.md')).page;
+    await c.waitForSelector('.mv-article h1');
+    assert.equal(await bodyBg(c), rgb(nord.page.bg));
+    for (const p of [a, b, c]) await p.close();
+  });
+});
+
+describe('theme and auto-refresh', () => {
+  before(resetStorage);
+  after(resetStorage);
+
+  test('a refreshed document keeps the theme, its diagrams are drawn in it and the page does not flip back', async () => {
+    const monokai = THEMES.find((t) => t.id === 'monokai');
+    const fill = mermaidThemeVariables(monokai, 'x').primaryColor;
+    const doc = (title) => `# ${title}\n\n\`\`\`js\nfunction f() { return 1; }\n\`\`\`\n\n\`\`\`mermaid\nflowchart LR\n  A[Start] --> B[End]\n\`\`\`\n`;
+    live.set('/live-theme.md', doc('Theme one'));
+    const { page } = await open('/live-theme.md');
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    await pickTheme(page, 'monokai');
+    await waitFill(page, fill);
+    // record every frame's background during the refresh: it must never leave monokai
+    await page.evaluate(() => {
+      window.__bgs = new Set();
+      const tick = () => { window.__bgs.add(getComputedStyle(document.body).backgroundColor); requestAnimationFrame(tick); };
+      requestAnimationFrame(tick);
+    });
+    live.set('/live-theme.md', doc('Theme two'));
+    await waitH1(page, 'Theme two', 3000);
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+    await waitFill(page, fill);
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.mvTheme), 'monokai');
+    assert.equal(await bodyBg(page), rgb(monokai.page.bg));
+    assert.equal(await keywordColor(page), rgb(monokai.syntax.keyword));
+    assert.equal(await page.locator('[data-action="theme"]').inputValue(), 'monokai');
+    assert.deepEqual(await page.evaluate(() => [...window.__bgs]), [rgb(monokai.page.bg)]);
     await page.close();
   });
 });
