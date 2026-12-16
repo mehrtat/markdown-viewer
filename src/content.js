@@ -3,8 +3,10 @@
 import { createRenderer } from './render.js';
 import { applyDirections } from './direction.js';
 import { createToolbar } from './toolbar.js';
-import { renderMermaidBlocks, followTheme, setMermaidTheme } from './mermaid-render.js';
+import { renderMermaidBlocks, followTheme, setMermaidFont, setMermaidTheme } from './mermaid-render.js';
 import { EARLY_STYLE_ID, loadTheme, saveTheme, watchTheme } from './theme-store.js';
+import { loadFont, saveFont, watchFont } from './font-store.js';
+import { FONT_BASE_MARKER } from './fonts.js';
 import { createPoller, MD_EXT, MD_TYPES } from './refresh.js';
 
 /* global __CSS__ */
@@ -58,12 +60,15 @@ async function main() {
   let themeId = await (globalThis.__mvTheme || loadTheme());
   document.documentElement.dataset.mvTheme = themeId;
   setMermaidTheme(themeId);
+  let fontId = await (globalThis.__mvFont || loadFont());
+  document.documentElement.dataset.mvFont = fontId;
+  setMermaidFont(fontId);
 
   const { render } = createRenderer(window);
   const { html, hasMermaid } = render(source);
 
   const style = document.createElement('style');
-  style.textContent = __CSS__.replaceAll('__FONT_URL__', chrome.runtime.getURL('fonts/Vazirmatn-Variable.woff2'));
+  style.textContent = __CSS__.replaceAll(FONT_BASE_MARKER, chrome.runtime.getURL('fonts/'));
   document.head.append(style);
   document.getElementById(EARLY_STYLE_ID)?.remove(); // the stylesheet now paints the background itself
 
@@ -99,6 +104,15 @@ async function main() {
     toolbar.setTheme(id);
     rerenderDiagrams();
   };
+  // Same for the Persian font; the diagrams are drawn again because label sizes depend on it.
+  const applyFont = (id) => {
+    if (id === fontId) return;
+    fontId = id;
+    document.documentElement.dataset.mvFont = id;
+    setMermaidFont(id);
+    toolbar.setFont(id);
+    rerenderDiagrams();
+  };
   const toolbar = createToolbar(
     root,
     article,
@@ -117,6 +131,13 @@ async function main() {
       onChange: (id) => {
         applyTheme(id);
         saveTheme(id);
+      },
+    },
+    {
+      value: fontId,
+      onChange: (id) => {
+        applyFont(id);
+        saveFont(id);
       },
     },
   );
@@ -140,6 +161,7 @@ async function main() {
   // re-renders diagrams of the current article when the colour scheme flips; a theme change reuses it
   rerenderDiagrams = followTheme(() => article);
   watchTheme(applyTheme);
+  watchFont(applyFont);
   if (hasMermaid) renderMermaidBlocks(article).then(scrollToHash);
 
   // ---- auto-refresh -------------------------------------------------------------------
@@ -192,4 +214,5 @@ if (isMarkdownTextDocument()) {
   // early.js may have prepared the theme for a page that turned out not to be a viewer page
   document.getElementById(EARLY_STYLE_ID)?.remove();
   delete document.documentElement.dataset.mvTheme;
+  delete document.documentElement.dataset.mvFont;
 }

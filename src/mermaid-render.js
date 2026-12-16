@@ -1,10 +1,11 @@
 // Mermaid glue: lazily loads vendor/mermaid.min.js (via the service worker), renders every
 // .mv-mermaid block with the colours of the active viewer theme (mermaid's `base` theme plus
-// themeVariables derived from the theme palette) and re-renders when the theme changes.
+// themeVariables derived from the theme palette) and the chosen Persian font, and re-renders
+// when the theme or the font changes (label sizes depend on the font).
 
+import { DEFAULT_FONT, fontById, fontStack, isFontId } from './fonts.js';
 import { DEFAULT_THEME, isThemeId, mermaidThemeVariables, resolveTheme } from './themes.js';
 
-const FONT = '"Vazirmatn MV", "Segoe UI", Roboto, Arial, sans-serif';
 let loading = null;
 
 function ensureMermaid() {
@@ -34,6 +35,16 @@ export function setMermaidTheme(id) {
   activeTheme = isThemeId(id) ? id : DEFAULT_THEME;
 }
 
+let activeFont = DEFAULT_FONT;
+
+/** Select the font diagrams are measured and drawn with; call `renderMermaidBlocks` afterwards to apply it. */
+export function setMermaidFont(id) {
+  activeFont = isFontId(id) ? id : DEFAULT_FONT;
+}
+
+// What a rendered diagram depends on: the concrete theme and the font.
+const stateKey = () => `${currentTheme().id}|${activeFont}`;
+
 // The concrete theme right now: `auto` resolves through the system colour scheme.
 const currentTheme = () => resolveTheme(activeTheme, isDark());
 
@@ -57,11 +68,11 @@ let counter = 0;
 // Rendered SVG by theme + source: an unchanged diagram is not laid out again on refresh.
 const svgCache = new Map();
 const CACHE_LIMIT = 60;
-const cacheKey = (themeId, source) => `${themeId}\n${source}`;
+const cacheKey = (state, source) => `${state}\n${source}`;
 
 /**
  * Render (or re-render, e.g. after a theme change) all mermaid blocks under root.
- * If the theme changes while a pass is running, that pass writes nothing stale: it runs again.
+ * If the theme or font changes while a pass is running, that pass writes nothing stale: it runs again.
  */
 export async function renderMermaidBlocks(root) {
   const blocks = [...root.querySelectorAll('.mv-mermaid')];
@@ -79,32 +90,37 @@ export async function renderMermaidBlocks(root) {
     for (const block of blocks) showError(block, block.dataset.source, err);
     return;
   }
-  // Mermaid measures label text with the first font it finds: make sure Vazirmatn is
-  // already loaded, otherwise the boxes are sized for the fallback font and clip the text.
-  try {
-    await document.fonts.load('16px "Vazirmatn MV"', 'سلام abc');
-  } catch { /* the fallback font is fine */ }
   for (;;) {
+    // Mermaid measures label text with the first font it finds: make sure the chosen font is
+    // already loaded, otherwise the boxes are sized for the fallback font and clip the text.
+    const family = fontById(activeFont).family;
+    if (family) {
+      try {
+        await document.fonts.load(`16px "${family}"`, 'سلام abc');
+      } catch { /* the fallback font is fine */ }
+    }
     const theme = currentTheme();
-    if (await renderPass(mermaid, blocks, theme)) return;
+    if (await renderPass(mermaid, blocks, theme, activeFont)) return;
   }
 }
 
-/** One pass over `blocks` in `theme`. Resolves false when the theme changed meanwhile (run again). */
-async function renderPass(mermaid, blocks, theme) {
-  const stale = () => currentTheme().id !== theme.id;
+/** One pass over `blocks` in `theme` and `fontId`. Resolves false when either changed meanwhile (run again). */
+async function renderPass(mermaid, blocks, theme, fontId) {
+  const state = `${theme.id}|${fontId}`;
+  const stale = () => stateKey() !== state;
+  const font = fontStack(fontId);
   mermaid.initialize({
     startOnLoad: false,
     securityLevel: 'strict',
     theme: 'base',
-    themeVariables: mermaidThemeVariables(theme, FONT),
-    fontFamily: FONT,
+    themeVariables: mermaidThemeVariables(theme, font),
+    fontFamily: font,
     suppressErrorRendering: true,
   });
   const reused = new Set(); // a cached SVG is used once per pass: ids must stay unique
   for (const block of blocks) {
     const source = block.dataset.source;
-    const key = cacheKey(theme.id, source);
+    const key = cacheKey(state, source);
     if (svgCache.has(key) && !reused.has(key)) {
       reused.add(key);
       const hit = svgCache.get(key);
