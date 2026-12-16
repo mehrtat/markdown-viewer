@@ -1,0 +1,86 @@
+// Build the unpacked extension into dist/ (and optionally a zip).
+//   node scripts/build.mjs          -> dist/
+//   node scripts/build.mjs --zip    -> dist/ + dist/markdown-viewer-<version>.zip
+
+import { build, transform } from 'esbuild';
+import { cp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { createWriteStream, existsSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ZipArchive } from 'archiver';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const dist = join(root, 'dist');
+const nm = (...p) => join(root, 'node_modules', ...p);
+const pkg = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
+const wantZip = process.argv.includes('--zip');
+
+await rm(dist, { recursive: true, force: true });
+await mkdir(join(dist, 'vendor'), { recursive: true });
+await mkdir(join(dist, 'licenses'), { recursive: true });
+await mkdir(join(dist, 'fonts'), { recursive: true });
+
+// --- CSS: highlight.js themes (light + dark) + our stylesheet, inlined into the content script
+const hlLight = await readFile(nm('highlight.js', 'styles', 'github.css'), 'utf8');
+const hlDark = await readFile(nm('highlight.js', 'styles', 'github-dark.css'), 'utf8');
+const own = await readFile(join(root, 'src', 'style.css'), 'utf8');
+const css = (
+  await transform(`${hlLight}\n@media (prefers-color-scheme: dark){${hlDark}}\n${own}`, {
+    loader: 'css',
+    minify: true,
+  })
+).code;
+
+// --- JS bundles
+await build({
+  entryPoints: { content: join(root, 'src', 'content.js'), background: join(root, 'src', 'background.js') },
+  outdir: dist,
+  bundle: true,
+  format: 'iife',
+  target: 'chrome102',
+  minify: true,
+  legalComments: 'none',
+  define: { __CSS__: JSON.stringify(css) },
+  logLevel: 'warning',
+});
+
+// --- manifest, locales, icons
+const manifest = (await readFile(join(root, 'src', 'manifest.json'), 'utf8')).replace('__VERSION__', pkg.version);
+await writeFile(join(dist, 'manifest.json'), manifest);
+await cp(join(root, '_locales'), join(dist, '_locales'), { recursive: true });
+if (existsSync(join(root, 'assets', 'icons'))) await cp(join(root, 'assets', 'icons'), join(dist, 'icons'), { recursive: true });
+
+// --- vendored files copied from npm packages
+await cp(nm('mermaid', 'dist', 'mermaid.min.js'), join(dist, 'vendor', 'mermaid.min.js'));
+await cp(nm('vazirmatn', 'fonts', 'webfonts', 'Vazirmatn[wght].woff2'), join(dist, 'fonts', 'Vazirmatn-Variable.woff2'));
+
+// --- licenses of everything that ships (bundled or copied)
+const licenses = {
+  mermaid: nm('mermaid', 'LICENSE'),
+  marked: nm('marked', 'LICENSE'),
+  dompurify: nm('dompurify', 'LICENSE'),
+  'highlight.js': nm('highlight.js', 'LICENSE'),
+  'marked-gfm-heading-id': nm('marked-gfm-heading-id', 'LICENSE'),
+  vazirmatn: nm('vazirmatn', 'OFL.txt'),
+};
+for (const [name, file] of Object.entries(licenses)) {
+  if (!existsSync(file)) throw new Error(`license file missing for ${name}: ${file}`);
+  await cp(file, join(dist, 'licenses', `${name}-LICENSE.txt`));
+}
+
+console.log(`built dist/ (version ${pkg.version})`);
+
+// --- zip
+if (wantZip) {
+  const zipPath = join(dist, `markdown-viewer-${pkg.version}.zip`);
+  await new Promise((res, rej) => {
+    const out = createWriteStream(zipPath);
+    const zip = new ZipArchive({ zlib: { level: 9 } });
+    out.on('close', res);
+    zip.on('error', rej);
+    zip.pipe(out);
+    zip.glob('**/*', { cwd: dist, ignore: ['*.zip'] });
+    zip.finalize();
+  });
+  console.log(`packaged ${zipPath}`);
+}

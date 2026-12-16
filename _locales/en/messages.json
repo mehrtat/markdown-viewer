@@ -1,0 +1,4 @@
+{
+  "extName": { "message": "Markdown Viewer" },
+  "extDescription": { "message": "Renders Markdown files nicely: GitHub-like styling, Mermaid diagrams, syntax highlighting and automatic right-to-left (Persian, Arabic, Hebrew) support." }
+}
