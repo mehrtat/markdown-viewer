@@ -10,7 +10,8 @@
     "package": "node scripts/build.mjs --zip",
     "test:unit": "node --test \"test/unit/*.test.js\"",
     "test:e2e": "npm run build && node --test --test-concurrency=1 \"test/e2e/*.test.js\"",
-    "test": "npm run test:unit && npm run test:e2e"
+    "test": "npm run test:unit && npm run test:e2e",
+    "screenshots": "node scripts/screenshots.mjs"
   },
   "devDependencies": {
     "@fontsource/estedad": "^5.3.1",

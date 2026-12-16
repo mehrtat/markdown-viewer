@@ -37,9 +37,15 @@ before(async () => {
       return;
     }
     if (url.pathname === '/repo-README.md') {
-      // the project's own README, as a real-world mixed Persian/English document
+      // a real-world mixed Persian/English document: the former Persian README, kept as a fixture
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end(await readFile(join(root, 'README.md')));
+      res.end(await readFile(join(fixtures, 'readme-mixed-fa.md')));
+      return;
+    }
+    if (url.pathname === '/README.md' || url.pathname === '/README.fa.md') {
+      // the repository's current READMEs
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(await readFile(join(root, url.pathname)));
       return;
     }
     hits.set(url.pathname, (hits.get(url.pathname) || 0) + 1);
@@ -383,7 +389,7 @@ describe('sample.md', () => {
   });
 });
 
-describe("the repository's own README.md (Persian document, English section, many Latin identifiers)", () => {
+describe("a real-world mixed README (Persian document, English section, many Latin identifiers)", () => {
   let page;
 
   before(async () => {
@@ -447,6 +453,97 @@ describe("the repository's own README.md (Persian document, English section, man
     assert.equal(await page.locator('.mv-btn[data-action="toggle-toc"]').innerText(), 'فهرست');
     assert.equal(await page.locator('.mv-btn[data-action="toggle-refresh"]').innerText(), 'تازه‌سازی خودکار');
     assert.equal(await page.locator('.mv-theme span').innerText(), 'پوسته');
+  });
+});
+
+describe("the repository's README.md (English)", () => {
+  let page;
+
+  before(async () => {
+    ({ page } = await open('/README.md'));
+    await page.waitForSelector('.mv-article');
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+  });
+  after(async () => {
+    await page?.close();
+  });
+
+  test('the document is ltr with an English toolbar', async () => {
+    const info = await page.evaluate(() => ({
+      articleDir: document.querySelector('.mv-article').getAttribute('dir'),
+      rootDir: document.querySelector('.mv-root').getAttribute('dir'),
+      htmlDir: document.documentElement.dir,
+    }));
+    assert.deepEqual(info, { articleDir: 'ltr', rootDir: 'ltr', htmlDir: 'ltr' });
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-raw"]').innerText(), 'Raw');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-toc"]').innerText(), 'Contents');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-refresh"]').innerText(), 'Auto-refresh');
+    assert.equal(await page.locator('.mv-theme span').innerText(), 'Theme');
+  });
+
+  test('the Persian language-switcher link does not flip the document or its own line', async () => {
+    const info = await page.evaluate(() => {
+      const link = [...document.querySelectorAll('.mv-article a')].find((a) => a.textContent.trim() === 'فارسی');
+      if (!link) return { found: false };
+      const line = link.closest('p, li, div');
+      return {
+        found: true,
+        href: link.getAttribute('href'),
+        lineDir: getComputedStyle(line).direction,
+        lineText: line.textContent.trim(),
+        h1Dir: getComputedStyle(document.querySelector('.mv-article h1')).direction,
+        docDir: document.documentElement.dir,
+      };
+    });
+    assert.equal(info.found, true, 'the switcher link is in the README');
+    assert.equal(info.href, 'README.fa.md');
+    // the line holds one Persian word between Latin ones: it must stay ltr, and so must everything around it
+    assert.equal(info.lineDir, 'ltr', `the switcher line "${info.lineText}" stays ltr`);
+    assert.equal(info.h1Dir, 'ltr');
+    assert.equal(info.docDir, 'ltr');
+  });
+
+  test('code blocks are ltr', async () => {
+    const dirs = await page.locator('.mv-article pre').evaluateAll((els) => els.map((e) => getComputedStyle(e).direction));
+    assert.ok(dirs.length >= 3, 'the README has code blocks');
+    for (const d of dirs) assert.equal(d, 'ltr');
+  });
+});
+
+describe("the repository's README.fa.md (Persian)", () => {
+  let page;
+
+  before(async () => {
+    ({ page } = await open('/README.fa.md'));
+    await page.waitForSelector('.mv-article');
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+  });
+  after(async () => {
+    await page?.close();
+  });
+
+  test('the document is rtl with a Persian toolbar', async () => {
+    const info = await page.evaluate(() => ({
+      articleDir: document.querySelector('.mv-article').getAttribute('dir'),
+      rootDir: document.querySelector('.mv-root').getAttribute('dir'),
+      htmlDir: document.documentElement.dir,
+    }));
+    assert.deepEqual(info, { articleDir: 'rtl', rootDir: 'rtl', htmlDir: 'rtl' });
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-raw"]').innerText(), 'متن خام');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-toc"]').innerText(), 'فهرست');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-refresh"]').innerText(), 'تازه‌سازی خودکار');
+    assert.equal(await page.locator('.mv-theme span').innerText(), 'پوسته');
+  });
+
+  test('the language switcher links back to README.md', async () => {
+    const href = await page.evaluate(() => [...document.querySelectorAll('.mv-article a')].find((a) => a.textContent.trim() === 'English')?.getAttribute('href'));
+    assert.equal(href, 'README.md');
+  });
+
+  test('code blocks are ltr even in the rtl document', async () => {
+    const dirs = await page.locator('.mv-article pre').evaluateAll((els) => els.map((e) => getComputedStyle(e).direction));
+    assert.ok(dirs.length >= 3, 'the README has code blocks');
+    for (const d of dirs) assert.equal(d, 'ltr');
   });
 });
 
