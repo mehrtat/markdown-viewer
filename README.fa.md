@@ -8,6 +8,7 @@
 
 [![CI](https://github.com/mehrtat/markdown-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/mehrtat/markdown-viewer/actions/workflows/ci.yml)
 [![آخرین نسخه](https://img.shields.io/github/v/release/mehrtat/markdown-viewer)](https://github.com/mehrtat/markdown-viewer/releases/latest)
+[![مجوز MIT](https://img.shields.io/github/license/mehrtat/markdown-viewer)](LICENSE)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-4285f4)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![Remote code: none](https://img.shields.io/badge/remote%20code-none-2ea44f)](#privacy)
 
@@ -255,6 +256,8 @@ _locales/            extension name and description (en, fa)
 
 issue و pull request خوش‌آمد است. از `develop` شاخهٔ `feature/<name>` بسازید، از [Conventional Commits](https://www.conventionalcommits.org/) استفاده کنید (`feat:`، `fix:`، `docs:`، `test:`، `ci:`، `chore:`)، برای تغییرتان آزمون بنویسید و مطمئن شوید `npm test` سبز است. اگر README را عوض می‌کنید، `README.md` و `README.fa.md` را هم‌گام نگه دارید.
 
+<a id="credits"></a>
+
 ## سپاس
 
 کتابخانه‌هایی که داخل افزونه‌اند:
@@ -275,3 +278,9 @@ issue و pull request خوش‌آمد است. از `develop` شاخهٔ `feature
 - رندر همان GFM ساده است. فرمول ریاضی، پانویس و کادرهای هشدار به سبک گیت‌هاب ویژه رندر نمی‌شوند.
 - HTML داخل Markdown پاک‌سازی می‌شود: اسکریپت، `<style>`، `<form>` و ویژگی `style` درون‌خطی حذف می‌شوند.
 - highlight.js با بستهٔ زبان‌های رایج کار می‌کند؛ زبان‌های دیگر به‌صورت کد ساده نشان داده می‌شوند.
+
+<a id="license"></a>
+
+## مجوز
+
+نمایشگر مارک‌داون با [مجوز MIT](LICENSE) منتشر می‌شود. کتابخانه‌ها و فونت‌های همراه افزونه مجوز خودشان را دارند؛ جزئیات در بخش [سپاس](#credits) آمده است.

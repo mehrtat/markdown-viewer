@@ -8,6 +8,7 @@
 
 [![CI](https://github.com/mehrtat/markdown-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/mehrtat/markdown-viewer/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/mehrtat/markdown-viewer)](https://github.com/mehrtat/markdown-viewer/releases/latest)
+[![License: MIT](https://img.shields.io/github/license/mehrtat/markdown-viewer)](LICENSE)
 [![Manifest V3](https://img.shields.io/badge/Manifest-V3-4285f4)](https://developer.chrome.com/docs/extensions/mv3/intro/)
 [![Remote code: none](https://img.shields.io/badge/remote%20code-none-2ea44f)](#permissions--privacy)
 
@@ -267,3 +268,7 @@ Their licence texts are copied to `dist/licenses/` at build time. Fonts and thei
 - Rendering is plain GitHub Flavored Markdown. Math, footnotes and GitHub-style alert callouts are not rendered specially.
 - HTML inside Markdown is sanitized: scripts, `<style>`, `<form>` and inline `style` attributes are removed.
 - highlight.js runs with its common-languages bundle; other languages are shown as plain code.
+
+## License
+
+Markdown Viewer is released under the [MIT License](LICENSE). Bundled third-party libraries and fonts keep their own licences; see [Credits](#credits).

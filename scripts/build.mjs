@@ -78,6 +78,9 @@ for (const [name, file] of Object.entries(licenses)) {
   await cp(file, join(dist, 'licenses', `${name}-LICENSE.txt`));
 }
 
+// the project's own licence ships next to the third-party ones
+await cp(join(root, 'LICENSE'), join(dist, 'LICENSE'));
+
 console.log(`built dist/ (version ${pkg.version})`);
 
 // --- zip
