@@ -9,6 +9,8 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZipArchive } from 'archiver';
 import { themeCss } from '../src/themes.js';
+import { fontCss } from '../src/fonts.js';
+import { FONT_SOURCES } from './font-sources.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
@@ -21,10 +23,10 @@ await mkdir(join(dist, 'vendor'), { recursive: true });
 await mkdir(join(dist, 'licenses'), { recursive: true });
 await mkdir(join(dist, 'fonts'), { recursive: true });
 
-// --- CSS: the generated theme sets (src/themes.js) + our stylesheet, inlined into the content script
+// --- CSS: the generated font faces (src/fonts.js) and theme sets (src/themes.js) + our stylesheet, inlined into the content script
 const own = await readFile(join(root, 'src', 'style.css'), 'utf8');
 const css = (
-  await transform(`${themeCss()}\n${own}`, {
+  await transform(`${fontCss()}\n${themeCss()}\n${own}`, {
     loader: 'css',
     minify: true,
   })
@@ -55,7 +57,12 @@ if (existsSync(join(root, 'assets', 'icons'))) await cp(join(root, 'assets', 'ic
 
 // --- vendored files copied from npm packages
 await cp(nm('mermaid', 'dist', 'mermaid.min.js'), join(dist, 'vendor', 'mermaid.min.js'));
-await cp(nm('vazirmatn', 'fonts', 'webfonts', 'Vazirmatn[wght].woff2'), join(dist, 'fonts', 'Vazirmatn-Variable.woff2'));
+for (const [id, src] of Object.entries(FONT_SOURCES)) {
+  for (const [out, parts] of Object.entries(src.files)) {
+    if (!existsSync(nm(...parts))) throw new Error(`font file missing for ${id}: ${parts.join('/')}`);
+    await cp(nm(...parts), join(dist, 'fonts', out));
+  }
+}
 
 // --- licenses of everything that ships (bundled or copied)
 const licenses = {
@@ -64,8 +71,8 @@ const licenses = {
   dompurify: nm('dompurify', 'LICENSE'),
   'highlight.js': nm('highlight.js', 'LICENSE'),
   'marked-gfm-heading-id': nm('marked-gfm-heading-id', 'LICENSE'),
-  vazirmatn: nm('vazirmatn', 'OFL.txt'),
 };
+for (const [id, src] of Object.entries(FONT_SOURCES)) licenses[src.pkg.replace('@fontsource/', 'fontsource-')] = nm(...src.licenseFile);
 for (const [name, file] of Object.entries(licenses)) {
   if (!existsSync(file)) throw new Error(`license file missing for ${name}: ${file}`);
   await cp(file, join(dist, 'licenses', `${name}-LICENSE.txt`));
