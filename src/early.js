@@ -4,10 +4,15 @@
 // promise, so the viewer is built with the right theme from its first paint.
 
 import { MD_EXT, MD_TYPES } from './refresh.js';
+import { loadFont } from './font-store.js';
 import { EARLY_STYLE_ID, loadTheme } from './theme-store.js';
 import { DEFAULT_THEME, THEMES } from './themes.js';
 
 if (MD_EXT.test(location.pathname) && MD_TYPES.has((document.contentType || '').toLowerCase())) {
+  globalThis.__mvFont = loadFont();
+  globalThis.__mvFont.then((id) => {
+    if (document.documentElement) document.documentElement.dataset.mvFont = id;
+  });
   const pending = loadTheme();
   globalThis.__mvTheme = pending;
   pending.then((id) => {
