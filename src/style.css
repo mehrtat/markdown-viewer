@@ -6,6 +6,17 @@
   font-style: normal;
   font-display: swap;
 }
+/* Same file, restricted to Arabic-script ranges (plus ZWNJ/ZWJ): used first in the
+   monospace stack so Latin glyphs stay monospace while Persian/Arabic text in code
+   falls back per character to Vazirmatn and joins correctly. */
+@font-face {
+  font-family: "Vazirmatn MV Code";
+  src: url("__FONT_URL__") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+  unicode-range: U+0600-06FF, U+0750-077F, U+08A0-08FF, U+FB50-FDFF, U+FE70-FEFF, U+200C-200D;
+}
 
 :root {
   color-scheme: light dark;
@@ -25,7 +36,7 @@
   --mv-error-fg: #82071e;
   --mv-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Roboto, Helvetica, Arial, "Vazirmatn MV", sans-serif;
   --mv-rtl-sans: "Vazirmatn MV", "Segoe UI", Tahoma, Roboto, Arial, sans-serif;
-  --mv-mono: ui-monospace, SFMono-Regular, "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", "Vazirmatn MV", monospace;
+  --mv-mono: "Vazirmatn MV Code", ui-monospace, SFMono-Regular, "JetBrains Mono", "Cascadia Code", Menlo, Consolas, "DejaVu Sans Mono", "Liberation Mono", monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root {

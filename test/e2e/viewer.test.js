@@ -157,6 +157,46 @@ describe('sample.md', () => {
     }
   });
 
+  test('Persian text inside code joins letters (Vazirmatn per-character fallback, still ltr)', async () => {
+    const info = await page.evaluate(async () => {
+      await document.fonts.load('13px "Vazirmatn MV Code"', 'سلام');
+      const code = document.querySelector('.mv-article pre code.language-js');
+      const comment = code.querySelector('.hljs-comment');
+      const fam = getComputedStyle(code).fontFamily;
+      const range = document.createRange();
+      range.selectNodeContents(comment);
+      const width = range.getBoundingClientRect().width;
+      // advance of one Latin monospace glyph in the same block
+      const probe = document.createElement('span');
+      probe.textContent = 'MMMMMMMMMM';
+      probe.style.whiteSpace = 'pre';
+      code.append(probe);
+      const adv = probe.getBoundingClientRect().width / 10;
+      probe.remove();
+      return { fam, width, adv, chars: comment.textContent.length, dir: getComputedStyle(code).direction };
+    });
+    assert.match(info.fam, /Vazirmatn/, `font-family was ${info.fam}`);
+    const iVaz = info.fam.indexOf('Vazirmatn');
+    for (const bad of ['DejaVu Sans Mono', 'Liberation Mono', 'monospace']) {
+      const i = info.fam.indexOf(bad);
+      assert.ok(i === -1 || iVaz < i, `Vazirmatn must come before ${bad}: ${info.fam}`);
+    }
+    assert.equal(info.dir, 'ltr');
+    // Joined proportional Arabic-script text is narrower than one fixed monospace cell per
+    // character (the CDP check below is the strict one; this is a plausibility check).
+    const cells = info.chars * info.adv;
+    assert.ok(info.width < cells * 0.9 && info.width > cells * 0.3, `comment width ${info.width} vs ${cells} for ${info.chars} cells`);
+    // The glyphs really come from Vazirmatn (checked through the CDP platform-font report).
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('DOM.enable');
+    await cdp.send('CSS.enable');
+    const { root: doc } = await cdp.send('DOM.getDocument', { depth: 0 });
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: doc.nodeId, selector: '.mv-article pre code.language-js .hljs-comment' });
+    const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
+    await cdp.detach();
+    assert.ok(fonts.some((f) => /Vazirmatn/i.test(f.familyName)), `platform fonts: ${JSON.stringify(fonts)}`);
+  });
+
   test('syntax highlighting is applied', async () => {
     assert.ok((await page.locator('.mv-article pre code.language-js .hljs-keyword').count()) > 0);
   });

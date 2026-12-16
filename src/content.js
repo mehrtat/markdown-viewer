@@ -33,7 +33,7 @@ function main() {
   const { html, hasMermaid } = render(source);
 
   const style = document.createElement('style');
-  style.textContent = __CSS__.replace('__FONT_URL__', chrome.runtime.getURL('fonts/Vazirmatn-Variable.woff2'));
+  style.textContent = __CSS__.replaceAll('__FONT_URL__', chrome.runtime.getURL('fonts/Vazirmatn-Variable.woff2'));
   document.head.append(style);
 
   const root = document.createElement('main');
