@@ -53,6 +53,7 @@ before(async () => {
     args: [
       '--headless=new',
       '--no-sandbox',
+      // newer Chromium builds may ignore --load-extension unless this feature is disabled
       '--disable-features=DisableLoadExtensionCommandLineSwitch',
       `--disable-extensions-except=${dist}`,
       `--load-extension=${dist}`,
@@ -315,7 +316,7 @@ describe('pages that must not be touched', () => {
 });
 
 describe('English document', () => {
-  test('other.md is ltr with English toolbar and no mermaid payload loaded', async () => {
+  test('other.md is ltr with an English toolbar and no table of contents', async () => {
     const { page } = await open('/other.md');
     await page.waitForSelector('.mv-article h1');
     assert.equal(await page.evaluate(() => document.documentElement.dir), 'ltr');
