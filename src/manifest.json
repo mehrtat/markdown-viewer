@@ -12,6 +12,12 @@
   "content_scripts": [
     {
       "matches": ["file:///*", "http://*/*", "https://*/*"],
+      "js": ["early.js"],
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": ["file:///*", "http://*/*", "https://*/*"],
       "js": ["content.js"],
       "run_at": "document_end",
       "all_frames": false

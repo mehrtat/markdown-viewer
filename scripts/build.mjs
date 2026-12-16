@@ -32,7 +32,11 @@ const css = (
 
 // --- JS bundles
 await build({
-  entryPoints: { content: join(root, 'src', 'content.js'), background: join(root, 'src', 'background.js') },
+  entryPoints: {
+    content: join(root, 'src', 'content.js'),
+    early: join(root, 'src', 'early.js'),
+    background: join(root, 'src', 'background.js'),
+  },
   outdir: dist,
   bundle: true,
   format: 'iife',
