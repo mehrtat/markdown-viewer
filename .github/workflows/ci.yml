@@ -30,9 +30,10 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
 
+      # jsdom 31, undici 8 and mermaid 12 need Node 22 or newer (Node 20 cannot load undici)
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
 
       - name: Install dependencies
