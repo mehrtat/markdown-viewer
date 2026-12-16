@@ -13,6 +13,7 @@
 - **کد همیشه چپ‌به‌راست** است، حتی داخل سند، لیست یا نقل‌قول فارسی. کد درون‌خطی در متن فارسی به‌صورت یک تکهٔ LTR جدا (isolate) نمایش داده می‌شود تا جمله به‌هم نریزد.
 - فونت وزیرمتن (Vazirmatn، مجوز OFL) برای متن راست‌به‌چپ.
 - نوار ابزار کوچک در گوشهٔ صفحه: سوییچ «متن خام / نمایش» و فهرست مطالب (قابل بازشدن). برچسب‌ها برای سند فارسی فارسی و برای بقیه انگلیسی است.
+- **تازه‌سازی خودکار**: وقتی فایل Markdown روی دیسک (یا روی سرور) تغییر کند، صفحه خودش دوباره رندر می‌شود؛ بدون نیاز به F5. جای اسکرول، حالت «متن خام / نمایش» و باز بودن فهرست مطالب حفظ می‌شود، جهت‌ها و نمودارهای Mermaid دوباره اعمال می‌شوند و اگر متن تغییری نکرده باشد هیچ چیز دست نمی‌خورد. فایل هر یک ثانیه فقط وقتی زبانهٔ مرورگر دیده می‌شود بررسی می‌شود (در زبانهٔ پنهان متوقف است و با برگشتن به آن فوراً یک بار بررسی می‌شود). اگر خواندن فایل شکست بخورد (مثلاً سرور قطع باشد) پیام خطایی نمایش داده نمی‌شود، فاصلهٔ بررسی‌ها بیشتر می‌شود و صفحه همان‌طور که هست می‌ماند. با دکمهٔ «تازه‌سازی خودکار» در نوار ابزار می‌توان آن را خاموش کرد؛ این تنظیم در `chrome.storage.local` ذخیره می‌شود و پیش‌فرض روشن است.
 - محتوای رندرشده با DOMPurify پاک‌سازی می‌شود (فایل‌های مارک‌داون ممکن است قابل‌اعتماد نباشند). هیچ کد از راه دور بارگذاری نمی‌شود؛ همهٔ کتابخانه‌ها داخل افزونه هستند.
 
 ## نحوهٔ کار
@@ -33,6 +34,8 @@ flowchart TD
     G --> J["vendor/<br/>mermaid.min.js"]
     J --> I["نمودارها کشیده می‌شوند"]
     I --> H
+    H --> R["هر ثانیه سرویس‌ورکر فایل را دوباره می‌خواند<br/>و محتوا را با آخرین نسخه مقایسه می‌کند"]
+    R -- "محتوا تغییر کرده" --> D
 ```
 
 بارگذاری Mermaid تنبل است: فقط وقتی سند بلوک `mermaid` داشته باشد، محتوای اسکریپت از سرویس‌ورکر خواسته می‌شود.
@@ -47,6 +50,23 @@ sequenceDiagram
     S-->>C: ok: true
     C->>M: parse and render each block
     M-->>C: SVG
+```
+
+تازه‌سازی خودکار: اسکریپت صفحه نمی‌تواند آدرس `file:///` را خودش بخواند (مبدأ صفحه مبهم است و `fetch` رد می‌شود)، اما سرویس‌ورکر با دسترسی به آدرس‌های فایل می‌تواند. اسکریپت صفحه هر ثانیه از سرویس‌ورکر متن فعلی را می‌خواهد.
+
+```mermaid
+sequenceDiagram
+    participant C as Content script
+    participant S as Service worker
+    participant F as File or server
+    loop every second while the tab is visible
+        C->>S: mv-fetch-source
+        S->>F: fetch URL (no-store)
+        F-->>S: current text
+        S-->>C: text
+        Note over C: same text, do nothing
+    end
+    Note over C: text changed: render off-screen,<br/>swap the article, restore scroll
 ```
 
 ## ساخت (Build)
@@ -84,10 +104,17 @@ npm test           # آزمون واحد (node:test + jsdom) و آزمون سر�
 | `src/direction.js` | تشخیص جهت متن و اعمال `dir` روی بلوک‌ها |
 | `src/render.js` | Markdown به HTML پاک‌سازی‌شده، استخراج بلوک‌های Mermaid |
 | `src/content.js` | چسب افزونه (شرط‌های ورود، جایگزینی صفحه) |
-| `src/mermaid-render.js` | بارگذاری تنبل و رندر Mermaid، پیروی از تم |
-| `src/toolbar.js` | نوار ابزار و فهرست مطالب |
-| `src/background.js` | سرویس‌ورکر: تزریق `vendor/mermaid.min.js` در صورت نیاز |
+| `src/mermaid-render.js` | بارگذاری تنبل و رندر Mermaid، پیروی از تم، حافظهٔ نمودارهای بدون تغییر |
+| `src/toolbar.js` | نوار ابزار، فهرست مطالب و دکمهٔ تازه‌سازی خودکار |
+| `src/refresh.js` | تشخیص تغییر و زمان‌بند بررسی دوره‌ای (بدون وابستگی به API افزونه) |
+| `src/background.js` | سرویس‌ورکر: تزریق `vendor/mermaid.min.js` در صورت نیاز و خواندن دوبارهٔ متن فایل |
 | `scripts/build.mjs` | ساخت `dist/` و zip |
+
+## دسترسی‌های افزونه
+
+- `scripting`: تزریق تنبل `vendor/mermaid.min.js` فقط در صفحه‌هایی که نمودار دارند.
+- `storage`: فقط برای یادآوری تنظیم «تازه‌سازی خودکار» (`chrome.storage.local`).
+- دسترسی به میزبان‌های `file:///*` و `http(s)://*/*`: برای نمایش فایل‌ها و خواندن دوبارهٔ همان صفحه. سرویس‌ورکر فقط آدرس همان زبانه‌ای را که پیام فرستاده می‌خواند، نه آدرسی که در پیام آمده باشد.
 
 ## مجوزها
 
@@ -103,7 +130,9 @@ npm test           # آزمون واحد (node:test + jsdom) و آزمون سر�
 - Mermaid diagrams (loaded lazily, only when a document has a `mermaid` block; errors show the message and the source).
 - Automatic RTL: every block gets `dir` by counting strong RTL vs LTR letters (ignoring inline code, URLs and Mermaid); the document, lists and tables follow their majority. Code is always LTR; inline code is an isolated LTR run.
 - Output is sanitized with DOMPurify; all libraries are bundled (no remote code).
-- Toolbar: Raw/Rendered toggle and a collapsible table of contents.
+- Toolbar: Raw/Rendered toggle, a collapsible table of contents and an auto-refresh switch.
+- Auto-refresh (live reload): when the opened file changes on disk or on the server, the page re-renders by itself. Scroll position, the raw/rendered view and the open table of contents are kept; directions and Mermaid diagrams are applied again; nothing happens if the text is unchanged. The file is polled every second while the tab is visible (paused in hidden tabs, polled at once when the tab becomes visible), with a quiet back-off when reading fails. The text is re-read by the service worker, because a content script cannot fetch its own `file:///` URL. The switch defaults to on and is stored in `chrome.storage.local`.
+- Permissions: `scripting` (lazy Mermaid injection), `storage` (the auto-refresh setting) and host access to `file:///*` and `http(s)://*/*`.
 
 Build and install:
 

@@ -1,16 +1,24 @@
 // Automatic text-direction detection for rendered Markdown.
 //
-// detectDirection(text)  -> 'rtl' | 'ltr' | null   (strong-letter majority)
+// detectDirection(text)  -> 'rtl' | 'ltr' | null   (strong-letter share, first letter in the mixed zone)
 // applyDirections(root)  -> 'rtl' | 'ltr'          (sets dir attributes in place)
 
 const RTL_LETTER = /(?=\p{L})[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Mandaic}\p{Script=Samaritan}\p{Script=Adlam}]/gu;
 const ANY_LETTER = /\p{L}/gu;
+const ANY_LETTER_FIRST = /\p{L}/u;
+const RTL_ONE = new RegExp(RTL_LETTER.source, 'u');
 const URL_LIKE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S+|\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+/giu;
 
+const RTL_SHARE = 0.6; // r >= this: rtl; r <= 1 - this: ltr; in between: the first strong letter decides
+
 /**
- * Decide the direction of a piece of text by counting strong RTL letters
- * against strong LTR letters. URLs and e-mail addresses are ignored.
- * Ties and text without letters return null (caller inherits).
+ * Decide the direction of a piece of text from its strong letters, with
+ * r = rtlLetters / (rtl + ltr):
+ *   r >= 0.6        -> 'rtl'
+ *   r <= 0.4        -> 'ltr'
+ *   0.4 < r < 0.6   -> the direction of the first strong letter (the HTML dir=auto rule),
+ *                      except an exact tie (r === 0.5), which is null
+ * URLs and e-mail addresses are ignored. Text without letters returns null (caller inherits).
  */
 export function detectDirection(text) {
   if (!text) return null;
@@ -18,9 +26,13 @@ export function detectDirection(text) {
   const rtl = (clean.match(RTL_LETTER) || []).length;
   const all = (clean.match(ANY_LETTER) || []).length;
   const ltr = all - rtl;
-  if (rtl > ltr) return 'rtl';
-  if (ltr > rtl) return 'ltr';
-  return null;
+  if (!all) return null;
+  const r = rtl / all;
+  if (r >= RTL_SHARE) return 'rtl';
+  if (r <= 1 - RTL_SHARE) return 'ltr';
+  if (rtl === ltr) return null;
+  const first = clean.match(ANY_LETTER_FIRST)[0];
+  return RTL_ONE.test(first) ? 'rtl' : 'ltr';
 }
 
 // Content that never takes part in direction counting.

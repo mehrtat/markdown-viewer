@@ -34,6 +34,15 @@ describe('detectDirection', () => {
   test('exact tie gives null', () => {
     assert.equal(detectDirection('abc سلا'), null);
   });
+  test('mixed zone: the first strong letter decides (like dir=auto)', () => {
+    assert.equal(detectDirection('ساخت (Build)'), 'rtl'); // 4 rtl, 5 ltr letters
+    assert.equal(detectDirection('Build ساخت'), 'ltr');
+    assert.equal(detectDirection('نصب در Opera'), null); // 5 vs 5 letters: an exact tie stays null
+  });
+  test('a clear majority still wins over the first letter', () => {
+    assert.equal(detectDirection('The word سلام means hello'), 'ltr');
+    assert.equal(detectDirection('برای اجرا از npm و Node.js استفاده کنید'), 'rtl');
+  });
   test('URLs do not count as LTR letters', () => {
     assert.equal(detectDirection('سایت https://example.com/some/long/path/to/resource را ببینید'), 'rtl');
   });
@@ -51,6 +60,13 @@ describe('applyDirections', () => {
     applyDirections(root);
     assert.equal(root.querySelector('#a').getAttribute('dir'), 'rtl');
     assert.equal(root.querySelector('#b').getAttribute('dir'), 'ltr');
+  });
+
+  test('a block that is an exact tie has no dir of its own and inherits the RTL document direction', () => {
+    const { root } = render('<p>این یک سند فارسی با متن کافی است</p><h2 id="h">نصب در Opera</h2>');
+    assert.equal(applyDirections(root), 'rtl');
+    assert.equal(root.querySelector('#h').hasAttribute('dir'), false);
+    assert.equal(root.getAttribute('dir'), 'rtl');
   });
 
   test('neutral block inherits (no dir attribute)', () => {
