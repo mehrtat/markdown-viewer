@@ -1,0 +1,106 @@
+name: Release
+
+on:
+  push:
+    tags: ['[0-9]+.[0-9]+.[0-9]+']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing tag to (re)build the release for, for example 1.3.0
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+    steps:
+      - name: Resolve tag
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          tag="${INPUT_TAG:-$REF_NAME}"
+          if ! [[ "$tag" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::'${tag}' is not a bare x.y.z version tag"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ steps.resolve.outputs.tag }}
+
+      - name: Tag must equal package.json version
+        id: check
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "$version" != "$TAG" ]; then
+            echo "::error::tag ${TAG} does not match package.json version ${version}"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test
+    needs: verify
+    uses: ./.github/workflows/ci.yml
+    with:
+      ref: refs/tags/${{ needs.verify.outputs.tag }}
+
+  publish:
+    name: Build and publish
+    needs: [verify, test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.verify.outputs.tag }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Package
+        run: npm run package
+
+      - name: Checksum
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          cd dist
+          test -f "markdown-viewer-${TAG}.zip"
+          sha256sum "markdown-viewer-${TAG}.zip" > "markdown-viewer-${TAG}.zip.sha256"
+          cat "markdown-viewer-${TAG}.zip.sha256"
+
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          files=("dist/markdown-viewer-${TAG}.zip" "dist/markdown-viewer-${TAG}.zip.sha256")
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${files[@]}" --clobber
+          else
+            gh release create "$TAG" "${files[@]}" \
+              --verify-tag \
+              --title "Markdown Viewer ${TAG}" \
+              --generate-notes
+          fi
