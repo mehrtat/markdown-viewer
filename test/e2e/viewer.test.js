@@ -35,6 +35,12 @@ before(async () => {
       res.end('<!doctype html><body><pre># not markdown</pre></body>');
       return;
     }
+    if (url.pathname === '/repo-README.md') {
+      // the project's own README, as a real-world mixed Persian/English document
+      res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end(await readFile(join(root, 'README.md')));
+      return;
+    }
     hits.set(url.pathname, (hits.get(url.pathname) || 0) + 1);
     if (live.has(url.pathname)) {
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
@@ -373,6 +379,73 @@ describe('sample.md', () => {
     assert.equal(await page.evaluate(() => document.documentElement.dir), 'ltr');
     assert.equal(await page.locator('.mv-btn[data-action="toggle-raw"]').innerText(), 'Raw');
     assert.equal(await page.locator('body > pre').count(), 0);
+  });
+});
+
+describe("the repository's own README.md (Persian document, English section, many Latin identifiers)", () => {
+  let page;
+
+  before(async () => {
+    ({ page } = await open('/repo-README.md'));
+    await page.waitForSelector('.mv-article');
+    await page.waitForSelector('.mv-mermaid svg', { timeout: 30000 });
+  });
+  after(async () => {
+    await page?.close();
+  });
+
+  test('the document root is rtl although Latin letters win the letter count', async () => {
+    const info = await page.evaluate(() => {
+      const text = document.querySelector('.mv-article').textContent;
+      return {
+        dir: document.querySelector('.mv-article').getAttribute('dir'),
+        rootDir: document.querySelector('.mv-root').getAttribute('dir'),
+        htmlDir: document.documentElement.dir,
+        rtlLetters: (text.match(/[\u0600-\u06FF]/g) || []).length,
+        latinLetters: (text.match(/[A-Za-z]/g) || []).length,
+      };
+    });
+    assert.equal(info.dir, 'rtl');
+    assert.equal(info.rootDir, 'rtl');
+    assert.equal(info.htmlDir, 'rtl');
+    assert.ok(info.latinLetters > info.rtlLetters, `this README is the regression case: it has more Latin (${info.latinLetters}) than Persian (${info.rtlLetters}) letters`);
+  });
+
+  test('the tie heading "نصب در Opera" computes rtl', async () => {
+    const dir = await page.evaluate(() => {
+      const h = [...document.querySelectorAll('.mv-article h2')].find((x) => x.textContent === 'نصب در Opera');
+      return getComputedStyle(h).direction;
+    });
+    assert.equal(dir, 'rtl');
+  });
+
+  test('every Persian h2 is rtl, the English h2 and the English section are ltr', async () => {
+    const info = await page.evaluate(() => {
+      const article = document.querySelector('.mv-article');
+      const h2s = [...article.querySelectorAll('h2')];
+      const english = h2s.find((h) => h.textContent === 'English');
+      const section = [];
+      for (let n = english.nextElementSibling; n; n = n.nextElementSibling) section.push(n);
+      return {
+        englishDir: getComputedStyle(english).direction,
+        persian: h2s.filter((h) => h !== english).map((h) => [h.textContent, getComputedStyle(h).direction]),
+        paragraphs: section.filter((n) => n.tagName === 'P').map((p) => [p.textContent.slice(0, 40), getComputedStyle(p).direction]),
+        items: section.filter((n) => n.tagName === 'UL').flatMap((u) => [...u.children].map((li) => [li.textContent.slice(0, 40), getComputedStyle(li).direction])),
+      };
+    });
+    assert.equal(info.englishDir, 'ltr');
+    assert.ok(info.persian.length >= 5);
+    for (const [text, dir] of info.persian) assert.equal(dir, 'rtl', text);
+    assert.ok(info.paragraphs.length >= 2, 'the English section has paragraphs');
+    assert.ok(info.items.length >= 5, 'the English section has list items');
+    for (const [text, dir] of [...info.paragraphs, ...info.items]) assert.equal(dir, 'ltr', text);
+  });
+
+  test('the toolbar labels are Persian', async () => {
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-raw"]').innerText(), 'متن خام');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-toc"]').innerText(), 'فهرست');
+    assert.equal(await page.locator('.mv-btn[data-action="toggle-refresh"]').innerText(), 'تازه‌سازی خودکار');
+    assert.equal(await page.locator('.mv-theme span').innerText(), 'پوسته');
   });
 });
 
