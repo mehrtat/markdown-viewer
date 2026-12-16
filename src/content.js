@@ -3,7 +3,8 @@
 import { createRenderer } from './render.js';
 import { applyDirections } from './direction.js';
 import { createToolbar } from './toolbar.js';
-import { renderMermaidBlocks, followTheme } from './mermaid-render.js';
+import { renderMermaidBlocks, followTheme, setMermaidTheme } from './mermaid-render.js';
+import { EARLY_STYLE_ID, loadTheme, saveTheme, watchTheme } from './theme-store.js';
 import { createPoller, MD_EXT, MD_TYPES } from './refresh.js';
 
 /* global __CSS__ */
@@ -50,14 +51,21 @@ async function loadAutoRefreshSetting() {
   }
 }
 
-function main() {
+async function main() {
   const source = document.body.firstElementChild.textContent;
+  // early.js (document_start) already asked storage for the theme; wait for that answer so the
+  // viewer is built in the right theme and never flashes the wrong one.
+  let themeId = await (globalThis.__mvTheme || loadTheme());
+  document.documentElement.dataset.mvTheme = themeId;
+  setMermaidTheme(themeId);
+
   const { render } = createRenderer(window);
   const { html, hasMermaid } = render(source);
 
   const style = document.createElement('style');
   style.textContent = __CSS__.replaceAll('__FONT_URL__', chrome.runtime.getURL('fonts/Vazirmatn-Variable.woff2'));
   document.head.append(style);
+  document.getElementById(EARLY_STYLE_ID)?.remove(); // the stylesheet now paints the background itself
 
   const root = document.createElement('main');
   root.className = 'mv-root';
@@ -80,15 +88,38 @@ function main() {
   document.documentElement.dataset.mvViewer = 'true';
 
   let poller = null;
-  const toolbar = createToolbar(root, article, docDir, {
-    enabled: true,
-    onToggle: (enabled) => {
-      poller?.setEnabled(enabled);
-      try {
-        chrome.storage.local.set({ [AUTO_REFRESH_KEY]: enabled });
-      } catch { /* storage unavailable: the switch still works for this page */ }
+  let rerenderDiagrams = () => Promise.resolve();
+  // Switch the whole page (colours, code, diagrams) to a theme. Used for the picker, for a
+  // change made in another tab and for the first paint.
+  const applyTheme = (id) => {
+    if (id === themeId) return;
+    themeId = id;
+    document.documentElement.dataset.mvTheme = id;
+    setMermaidTheme(id);
+    toolbar.setTheme(id);
+    rerenderDiagrams();
+  };
+  const toolbar = createToolbar(
+    root,
+    article,
+    docDir,
+    {
+      enabled: true,
+      onToggle: (enabled) => {
+        poller?.setEnabled(enabled);
+        try {
+          chrome.storage.local.set({ [AUTO_REFRESH_KEY]: enabled });
+        } catch { /* storage unavailable: the switch still works for this page */ }
+      },
     },
-  });
+    {
+      value: themeId,
+      onChange: (id) => {
+        applyTheme(id);
+        saveTheme(id);
+      },
+    },
+  );
   document.body.replaceChildren(toolbar.element, root);
 
   const setTitle = () => {
@@ -106,7 +137,9 @@ function main() {
   };
   scrollToHash();
 
-  followTheme(() => article); // re-renders diagrams of the current article when the colour scheme flips
+  // re-renders diagrams of the current article when the colour scheme flips; a theme change reuses it
+  rerenderDiagrams = followTheme(() => article);
+  watchTheme(applyTheme);
   if (hasMermaid) renderMermaidBlocks(article).then(scrollToHash);
 
   // ---- auto-refresh -------------------------------------------------------------------
@@ -153,4 +186,10 @@ function main() {
   } catch { /* no storage events: settings changed in other tabs apply on next load */ }
 }
 
-if (isMarkdownTextDocument()) main();
+if (isMarkdownTextDocument()) {
+  main();
+} else {
+  // early.js may have prepared the theme for a page that turned out not to be a viewer page
+  document.getElementById(EARLY_STYLE_ID)?.remove();
+  delete document.documentElement.dataset.mvTheme;
+}

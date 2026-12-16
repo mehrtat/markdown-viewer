@@ -1,10 +1,13 @@
-// Small fixed toolbar: Raw/Rendered toggle, a collapsible table of contents and the
-// auto-refresh switch. Its state (raw view, TOC open, auto-refresh) lives in a closure,
-// so `update()` can rebuild the buttons and the TOC after a refresh without losing it.
+// Small fixed toolbar: Raw/Rendered toggle, a collapsible table of contents, the
+// auto-refresh switch and the theme picker. Its state (raw view, TOC open, auto-refresh,
+// theme) lives in a closure, so `update()` can rebuild the buttons and the TOC after a
+// refresh without losing it.
+
+import { THEME_IDS, THEME_LABELS } from './themes.js';
 
 const LABELS = {
-  en: { raw: 'Raw', rendered: 'Rendered', toc: 'Contents', tocTitle: 'Table of contents', refresh: 'Auto-refresh', refreshTitle: 'Reload the page when the file changes' },
-  fa: { raw: 'متن خام', rendered: 'نمایش', toc: 'فهرست', tocTitle: 'فهرست مطالب', refresh: 'تازه‌سازی خودکار', refreshTitle: 'با تغییر فایل، صفحه خودکار تازه می‌شود' },
+  en: { raw: 'Raw', rendered: 'Rendered', toc: 'Contents', tocTitle: 'Table of contents', refresh: 'Auto-refresh', refreshTitle: 'Reload the page when the file changes', theme: 'Theme' },
+  fa: { raw: 'متن خام', rendered: 'نمایش', toc: 'فهرست', tocTitle: 'فهرست مطالب', refresh: 'تازه‌سازی خودکار', refreshTitle: 'با تغییر فایل، صفحه خودکار تازه می‌شود', theme: 'پوسته' },
 };
 
 /** Pick the label set from the document direction (Persian for RTL documents). */
@@ -24,10 +27,16 @@ function el(tag, props = {}, children = []) {
  * @param {HTMLElement} article rendered article (headings are read from it)
  * @param {'rtl'|'ltr'} docDir
  * @param {{ enabled: boolean, onToggle(enabled: boolean): void }} [autoRefresh] omit for no switch
- * @returns {{ element: HTMLElement, update(article: HTMLElement, docDir: 'rtl'|'ltr'): void, setAutoRefresh(enabled: boolean): void }}
+ * @param {{ value: string, onChange(id: string): void }} [themePicker] omit for no theme picker
+ * @returns {{ element: HTMLElement, update(article: HTMLElement, docDir: 'rtl'|'ltr'): void, setAutoRefresh(enabled: boolean): void, setTheme(id: string): void }}
  */
-export function createToolbar(root, article, docDir, autoRefresh) {
-  const state = { raw: root.dataset.view === 'raw', tocOpen: false, auto: !!(autoRefresh && autoRefresh.enabled) };
+export function createToolbar(root, article, docDir, autoRefresh, themePicker) {
+  const state = {
+    raw: root.dataset.view === 'raw',
+    tocOpen: false,
+    auto: !!(autoRefresh && autoRefresh.enabled),
+    theme: themePicker ? themePicker.value : null,
+  };
   const toolbar = el('div', { className: 'mv-toolbar' });
 
   function build() {
@@ -85,6 +94,19 @@ export function createToolbar(root, article, docDir, autoRefresh) {
       });
       bar.append(btn);
     }
+
+    if (themePicker) {
+      const select = el('select', { className: 'mv-select', title: t.theme }, THEME_IDS.map((id) => el('option', { value: id, textContent: THEME_LABELS[id] })));
+      select.dataset.action = 'theme';
+      select.setAttribute('aria-label', t.theme);
+      select.dir = 'ltr'; // theme names are English in every UI language
+      select.value = state.theme;
+      select.addEventListener('change', () => {
+        state.theme = select.value;
+        themePicker.onChange(select.value);
+      });
+      bar.append(el('label', { className: 'mv-theme' }, [el('span', { textContent: t.theme }), select]));
+    }
     toolbar.replaceChildren(...parts);
   }
 
@@ -102,6 +124,12 @@ export function createToolbar(root, article, docDir, autoRefresh) {
       state.auto = !!enabled;
       const btn = toolbar.querySelector('[data-action="toggle-refresh"]');
       if (btn) btn.setAttribute('aria-pressed', String(state.auto));
+    },
+    /** Reflect the theme without calling `onChange` (it was changed elsewhere). */
+    setTheme(id) {
+      state.theme = id;
+      const select = toolbar.querySelector('[data-action="theme"]');
+      if (select) select.value = id;
     },
   };
 }
