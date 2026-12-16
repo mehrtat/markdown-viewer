@@ -1,0 +1,128 @@
+// Automatic text-direction detection for rendered Markdown.
+//
+// detectDirection(text)  -> 'rtl' | 'ltr' | null   (strong-letter majority)
+// applyDirections(root)  -> 'rtl' | 'ltr'          (sets dir attributes in place)
+
+const RTL_LETTER = /(?=\p{L})[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}\p{Script=Thaana}\p{Script=Nko}\p{Script=Mandaic}\p{Script=Samaritan}\p{Script=Adlam}]/gu;
+const ANY_LETTER = /\p{L}/gu;
+const URL_LIKE = /\b(?:[a-z][a-z0-9+.-]*:\/\/|www\.)\S+|\b[\w.+-]+@[\w-]+(?:\.[\w-]+)+/giu;
+
+/**
+ * Decide the direction of a piece of text by counting strong RTL letters
+ * against strong LTR letters. URLs and e-mail addresses are ignored.
+ * Ties and text without letters return null (caller inherits).
+ */
+export function detectDirection(text) {
+  if (!text) return null;
+  const clean = String(text).replace(URL_LIKE, ' ');
+  const rtl = (clean.match(RTL_LETTER) || []).length;
+  const all = (clean.match(ANY_LETTER) || []).length;
+  const ltr = all - rtl;
+  if (rtl > ltr) return 'rtl';
+  if (ltr > rtl) return 'ltr';
+  return null;
+}
+
+// Content that never takes part in direction counting.
+const EXCLUDED = new Set(['CODE', 'PRE', 'KBD', 'SAMP', 'SVG', 'SCRIPT', 'STYLE', 'MATH', 'TEXTAREA', 'INPUT']);
+const isExcluded = (el) => EXCLUDED.has(el.tagName.toUpperCase()) || el.classList.contains('mv-mermaid');
+
+// Blocks that are decided from their own text.
+const LEAF_SELECTOR = 'p, h1, h2, h3, h4, h5, h6, li, td, th, dt, dd, summary, figcaption, caption, div';
+// Blocks that are decided from everything they contain.
+const CONTAINER_SELECTOR = 'ul, ol, table, blockquote, dl, details';
+
+const BLOCK_TAGS = new Set([
+  'P', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'TABLE', 'DL', 'DT', 'DD',
+  'DETAILS', 'SUMMARY', 'DIV', 'FIGURE', 'FIGCAPTION', 'SECTION', 'ARTICLE', 'HR', 'TR', 'TD', 'TH',
+  'THEAD', 'TBODY', 'TFOOT', 'CAPTION',
+]);
+// Wrappers that pass through a single paragraph level (loose list items, cells...).
+const PASS_THROUGH = { LI: new Set(['P']), TD: new Set(['P']), TH: new Set(['P']), DD: new Set(['P']) };
+
+function collect(node, mode, ownerTag, out) {
+  for (const child of node.childNodes) {
+    if (child.nodeType === 3) {
+      out.push(child.nodeValue);
+    } else if (child.nodeType === 1) {
+      if (isExcluded(child)) continue;
+      if (mode === 'own' && BLOCK_TAGS.has(child.tagName.toUpperCase())) {
+        const allowed = PASS_THROUGH[ownerTag];
+        if (!allowed || !allowed.has(child.tagName.toUpperCase())) continue;
+      }
+      collect(child, mode, ownerTag, out);
+    }
+  }
+}
+
+function textOf(el, mode) {
+  const out = [];
+  collect(el, mode, el.tagName.toUpperCase(), out);
+  return out.join(' ');
+}
+
+// Items whose directions are tallied to decide a list/table/definition list.
+function itemsOf(el) {
+  const tag = el.tagName.toUpperCase();
+  if (tag === 'UL' || tag === 'OL') return [...el.children].filter((c) => c.tagName === 'LI');
+  if (tag === 'DL') return [...el.children].filter((c) => c.tagName === 'DT' || c.tagName === 'DD');
+  if (tag === 'TABLE') {
+    return [...el.querySelectorAll('td, th')].filter((c) => c.closest('table') === el);
+  }
+  return [];
+}
+
+/** Direction of a container: majority of its items, else of all its letters. */
+function containerDirection(el) {
+  let rtl = 0;
+  let ltr = 0;
+  for (const item of itemsOf(el)) {
+    const d = detectDirection(textOf(item, 'own'));
+    if (d === 'rtl') rtl += 1;
+    else if (d === 'ltr') ltr += 1;
+  }
+  if (rtl > ltr) return 'rtl';
+  if (ltr > rtl) return 'ltr';
+  return detectDirection(textOf(el, 'all'));
+}
+
+function setDir(el, dir) {
+  if (dir) el.setAttribute('dir', dir);
+}
+
+/**
+ * Walk a rendered-HTML root and set `dir` per block, force code to LTR and
+ * return the direction of the whole document ('rtl' or 'ltr').
+ */
+export function applyDirections(root) {
+  // 1. Code is always LTR; inline code is an isolated LTR run.
+  for (const pre of root.querySelectorAll('pre')) {
+    pre.setAttribute('dir', 'ltr');
+  }
+  for (const code of root.querySelectorAll('code, kbd, samp')) {
+    if (code.closest('pre')) continue;
+    code.setAttribute('dir', 'ltr');
+    code.style.setProperty('direction', 'ltr');
+    code.style.setProperty('unicode-bidi', 'isolate');
+  }
+  for (const m of root.querySelectorAll('.mv-mermaid')) {
+    m.setAttribute('dir', 'ltr');
+  }
+
+  // 2. Containers: majority of their items (lists, tables) or of their text.
+  for (const el of root.querySelectorAll(CONTAINER_SELECTOR)) {
+    setDir(el, containerDirection(el));
+  }
+
+  // 3. Leaf blocks: their own text only; neutral blocks inherit.
+  for (const el of root.querySelectorAll(LEAF_SELECTOR)) {
+    if (isExcluded(el)) continue;
+    if (el.tagName === 'DIV' && el.closest('.mv-mermaid')) continue;
+    setDir(el, detectDirection(textOf(el, 'own')));
+  }
+
+  // 4. Whole document.
+  const docDir = detectDirection(textOf(root, 'all')) || 'ltr';
+  root.setAttribute('dir', docDir);
+  return docDir;
+}
