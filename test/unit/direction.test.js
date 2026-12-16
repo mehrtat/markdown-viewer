@@ -1,0 +1,163 @@
+import { test, describe } from 'node:test';
+import assert from 'node:assert/strict';
+import { JSDOM } from 'jsdom';
+import { detectDirection, applyDirections } from '../../src/direction.js';
+
+describe('detectDirection', () => {
+  test('pure Persian is rtl', () => {
+    assert.equal(detectDirection('این یک متن فارسی است'), 'rtl');
+  });
+  test('pure English is ltr', () => {
+    assert.equal(detectDirection('This is plain English text'), 'ltr');
+  });
+  test('Persian with a few English words is rtl', () => {
+    assert.equal(detectDirection('برای نصب از دستور npm install استفاده کنید و سپس اجرا کنید'), 'rtl');
+  });
+  test('English with a Persian word is ltr', () => {
+    assert.equal(detectDirection('The Persian word for book is کتاب and it is common in many texts'), 'ltr');
+  });
+  test('Arabic is rtl', () => {
+    assert.equal(detectDirection('مرحبا بكم في هذا المستند'), 'rtl');
+  });
+  test('Hebrew is rtl', () => {
+    assert.equal(detectDirection('שלום עולם זה מסמך'), 'rtl');
+  });
+  test('numbers and punctuation only give null', () => {
+    assert.equal(detectDirection('12345 - (6.7) ... !?'), null);
+    assert.equal(detectDirection('۱۲۳۴ ، ؛ ؟'), null);
+  });
+  test('empty and blank give null', () => {
+    assert.equal(detectDirection(''), null);
+    assert.equal(detectDirection('   \n\t '), null);
+    assert.equal(detectDirection(undefined), null);
+  });
+  test('exact tie gives null', () => {
+    assert.equal(detectDirection('abc سلا'), null);
+  });
+  test('URLs do not count as LTR letters', () => {
+    assert.equal(detectDirection('سایت https://example.com/some/long/path/to/resource را ببینید'), 'rtl');
+  });
+});
+
+function render(html) {
+  const dom = new JSDOM(`<!doctype html><body><div id="root">${html}</div></body>`);
+  const root = dom.window.document.getElementById('root');
+  return { root, doc: dom.window.document };
+}
+
+describe('applyDirections', () => {
+  test('RTL paragraph gets dir=rtl, LTR paragraph gets dir=ltr', () => {
+    const { root } = render('<p id="a">این یک پاراگراف فارسی است</p><p id="b">An English paragraph here</p>');
+    applyDirections(root);
+    assert.equal(root.querySelector('#a').getAttribute('dir'), 'rtl');
+    assert.equal(root.querySelector('#b').getAttribute('dir'), 'ltr');
+  });
+
+  test('neutral block inherits (no dir attribute)', () => {
+    const { root } = render('<p id="a">این یک پاراگراف فارسی است</p><p id="n">12345</p>');
+    applyDirections(root);
+    assert.equal(root.querySelector('#n').hasAttribute('dir'), false);
+  });
+
+  test('headings, blockquote, table cells are decided per block', () => {
+    const { root } = render(
+      '<h2 id="h">عنوان فارسی</h2>' +
+      '<blockquote id="q"><p>نقل قول فارسی</p></blockquote>' +
+      '<table id="t"><tr><th id="c1">نام</th><th id="c2">Name</th></tr><tr><td id="c3">علی</td><td id="c4">42</td></tr></table>',
+    );
+    applyDirections(root);
+    assert.equal(root.querySelector('#h').getAttribute('dir'), 'rtl');
+    assert.equal(root.querySelector('#q').getAttribute('dir'), 'rtl');
+    assert.equal(root.querySelector('#c1').getAttribute('dir'), 'rtl');
+    assert.equal(root.querySelector('#c2').getAttribute('dir'), 'ltr');
+    assert.equal(root.querySelector('#c4').hasAttribute('dir'), false);
+  });
+
+  test('table direction follows the majority of cells', () => {
+    const { root } = render(
+      '<table id="t"><tr><td>یک</td><td>دو</td><td>three</td></tr></table>' +
+      '<table id="u"><tr><td>one</td><td>two</td><td>سه</td></tr></table>',
+    );
+    applyDirections(root);
+    assert.equal(root.querySelector('#t').getAttribute('dir'), 'rtl');
+    assert.equal(root.querySelector('#u').getAttribute('dir'), 'ltr');
+  });
+
+  test('list direction follows the majority of its items', () => {
+    const { root } = render(
+      '<ul id="a"><li>مورد اول</li><li>مورد دوم</li><li>third</li></ul>' +
+      '<ol id="b"><li>first</li><li>second</li><li>سوم</li></ol>',
+    );
+    applyDirections(root);
+    assert.equal(root.querySelector('#a').getAttribute('dir'), 'rtl');
+    assert.equal(root.querySelector('#b').getAttribute('dir'), 'ltr');
+  });
+
+  test('loose list items (li > p) get the direction through the paragraph', () => {
+    const { root } = render('<ul id="a"><li id="i"><p id="p">مورد فارسی</p></li></ul>');
+    applyDirections(root);
+    assert.equal(root.querySelector('#a').getAttribute('dir'), 'rtl');
+    assert.equal(root.querySelector('#p').getAttribute('dir'), 'rtl');
+  });
+
+  test('nested list items are decided by their own text only', () => {
+    const { root } = render('<ul><li id="o">متن فارسی<ul id="n"><li id="x">nested english item</li></ul></li></ul>');
+    applyDirections(root);
+    assert.equal(root.querySelector('#o').getAttribute('dir'), 'rtl');
+    assert.equal(root.querySelector('#x').getAttribute('dir'), 'ltr');
+  });
+
+  test('pre inside an RTL list stays ltr', () => {
+    const { root } = render('<ul dir="rtl"><li id="i">مورد فارسی<pre id="p"><code>const x = 1;</code></pre></li></ul>');
+    applyDirections(root);
+    assert.equal(root.querySelector('#p').getAttribute('dir'), 'ltr');
+    assert.equal(root.querySelector('#i').getAttribute('dir'), 'rtl');
+  });
+
+  test('code text does not influence the block direction', () => {
+    const { root } = render('<p id="p">سلام <code>some_english_identifier_name</code></p>');
+    applyDirections(root);
+    assert.equal(root.querySelector('#p').getAttribute('dir'), 'rtl');
+  });
+
+  test('inline code is isolated LTR, also inside RTL text', () => {
+    const { root } = render('<p>برای اجرا از <code id="c">npm run build</code> استفاده کنید</p>');
+    applyDirections(root);
+    const code = root.querySelector('#c');
+    assert.equal(code.getAttribute('dir'), 'ltr');
+    assert.match(code.getAttribute('style') || '', /unicode-bidi:\s*isolate/);
+  });
+
+  test('mermaid blocks are LTR and excluded from direction counting', () => {
+    const { root } = render(
+      '<div id="m" class="mv-mermaid"><pre class="mv-mermaid-source">graph TD; A[english english english] --> B</pre></div>' +
+      '<p id="p">سلام</p>',
+    );
+    applyDirections(root);
+    assert.equal(root.querySelector('#m').getAttribute('dir'), 'ltr');
+    assert.equal(root.querySelector('#p').getAttribute('dir'), 'rtl');
+    assert.equal(root.getAttribute('dir'), 'rtl');
+  });
+
+  test('document direction is the majority and is set on the root', () => {
+    const a = render('<p>یک سند فارسی با متن زیاد</p><p>short</p>');
+    assert.equal(applyDirections(a.root), 'rtl');
+    assert.equal(a.root.getAttribute('dir'), 'rtl');
+    const b = render('<p>An English document with lots of text</p><p>کوتاه</p>');
+    assert.equal(applyDirections(b.root), 'ltr');
+    assert.equal(b.root.getAttribute('dir'), 'ltr');
+  });
+
+  test('document without letters defaults to ltr', () => {
+    const a = render('<p>1 2 3</p>');
+    assert.equal(applyDirections(a.root), 'ltr');
+  });
+
+  test('is idempotent', () => {
+    const { root } = render('<ul><li>مورد فارسی</li></ul><p>English</p>');
+    applyDirections(root);
+    const first = root.innerHTML;
+    applyDirections(root);
+    assert.equal(root.innerHTML, first);
+  });
+});
