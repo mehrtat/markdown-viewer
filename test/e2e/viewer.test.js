@@ -140,6 +140,28 @@ describe('sample.md', () => {
     assert.ok(info.gapRight < 2, `text should touch the right edge (gap ${info.gapRight})`);
   });
 
+  test('a Persian heading with one English word in parentheses is rtl and right-aligned', async () => {
+    const info = await page.evaluate(() => {
+      const h = [...document.querySelectorAll('.mv-article h2')].find((x) => x.textContent === 'ساخت (Build)');
+      const cs = getComputedStyle(h);
+      const range = document.createRange();
+      range.selectNodeContents(h);
+      return { dir: cs.direction, attr: h.getAttribute('dir'), gapRight: h.getBoundingClientRect().right - range.getBoundingClientRect().right };
+    });
+    assert.equal(info.dir, 'rtl');
+    assert.equal(info.attr, 'rtl');
+    assert.ok(info.gapRight < 2, `heading should touch the right edge (gap ${info.gapRight})`);
+  });
+
+  test('a heading that is an exact letter tie has no dir of its own and inherits rtl from the document', async () => {
+    const info = await page.evaluate(() => {
+      const h = [...document.querySelectorAll('.mv-article h2')].find((x) => x.textContent === 'نصب در Opera');
+      return { dir: getComputedStyle(h).direction, hasAttr: h.hasAttribute('dir') };
+    });
+    assert.equal(info.hasAttr, false);
+    assert.equal(info.dir, 'rtl');
+  });
+
   test('English paragraph is ltr and left-aligned', async () => {
     const info = await page.evaluate(() => {
       const p = [...document.querySelectorAll('.mv-article > p')].find((x) => x.textContent.startsWith('This is an English'));
