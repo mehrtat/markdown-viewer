@@ -8,6 +8,7 @@ import { createWriteStream, existsSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZipArchive } from 'archiver';
+import { themeCss } from '../src/themes.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'dist');
@@ -20,12 +21,10 @@ await mkdir(join(dist, 'vendor'), { recursive: true });
 await mkdir(join(dist, 'licenses'), { recursive: true });
 await mkdir(join(dist, 'fonts'), { recursive: true });
 
-// --- CSS: highlight.js themes (light + dark) + our stylesheet, inlined into the content script
-const hlLight = await readFile(nm('highlight.js', 'styles', 'github.css'), 'utf8');
-const hlDark = await readFile(nm('highlight.js', 'styles', 'github-dark.css'), 'utf8');
+// --- CSS: the generated theme sets (src/themes.js) + our stylesheet, inlined into the content script
 const own = await readFile(join(root, 'src', 'style.css'), 'utf8');
 const css = (
-  await transform(`${hlLight}\n@media (prefers-color-scheme: dark){${hlDark}}\n${own}`, {
+  await transform(`${themeCss()}\n${own}`, {
     loader: 'css',
     minify: true,
   })
