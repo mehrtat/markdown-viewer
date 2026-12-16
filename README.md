@@ -1,5 +1,7 @@
 # Markdown Viewer — نمایشگر مارک‌داون
 
+[![CI](https://github.com/mehrtat/markdown-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/mehrtat/markdown-viewer/actions/workflows/ci.yml)
+
 افزونهٔ Opera (و هر مرورگر مبتنی بر Chromium) با Manifest V3 که فایل‌های Markdown را زیبا نمایش می‌دهد.
 
 ## امکانات
@@ -123,6 +125,12 @@ npm test           # آزمون واحد (node:test + jsdom) و آزمون سر�
 - `storage`: فقط برای یادآوری تنظیم «تازه‌سازی خودکار»، پوسته و فونت انتخابی (`chrome.storage.local`).
 - دسترسی به میزبان‌های `file:///*` و `http(s)://*/*`: برای نمایش فایل‌ها و خواندن دوبارهٔ همان صفحه. سرویس‌ورکر فقط آدرس همان زبانه‌ای را که پیام فرستاده می‌خواند، نه آدرسی که در پیام آمده باشد.
 
+## انتشار خودکار
+
+- **ادغام پیوسته (CI):** با هر push به `main`، `develop` و شاخه‌های `feature/**` و با هر pull request، GitHub Actions آزمون واحد، build و آزمون سرتاسری را روی Chromium نصب‌شده با Playwright اجرا می‌کند.
+- **انتشار:** پس از `git flow release finish` و push شدن تگ (مثل `1.3.1`، بدون پیشوند `v`)، Action تگ را بیرون می‌کشد، بررسی می‌کند که تگ با `version` در `package.json` برابر باشد، همان مجموعه آزمون‌های CI را اجرا می‌کند، با `npm run package` فایل `markdown-viewer-<version>.zip` را می‌سازد و همراه با فایل `.sha256` آن در صفحهٔ Releases منتشر می‌کند (با یادداشت‌های تولیدشدهٔ خودکار).
+- **ساخت دوبارهٔ یک تگ موجود:** در GitHub به Actions، سپس Release بروید، Run workflow را بزنید و تگ را وارد کنید (یا `gh workflow run release.yml -f tag=1.3.0`). اگر Release از قبل باشد، فایل‌هایش جایگزین می‌شود.
+
 ## مجوزها
 
 کد این پروژه با مجوز MIT منتشر می‌شود. مجوز کتابخانه‌های همراه (Mermaid، marked، DOMPurify، highlight.js، marked-gfm-heading-id) و فونت‌های همراه (Vazirmatn، Sahel، Samim، Shabnam، Tanha، Estedad، Noto Naskh Arabic و Noto Sans Arabic) هنگام build در `dist/licenses/` کپی می‌شود. فونت‌های تجاری (مثل IRANSans و Yekan) همراه نیستند.
@@ -132,6 +140,8 @@ npm test           # آزمون واحد (node:test + jsdom) و آزمون سر�
 ## English
 
 **Markdown Viewer** is a Manifest V3 extension for Opera and other Chromium browsers that renders Markdown files opened in the browser (`file:///` and `http(s)` URLs ending in `.md`, `.markdown`, `.mdown`, `.mkd` and served as plain text).
+
+**CI and releases:** GitHub Actions runs the unit tests, the build and the e2e tests (Playwright's Chromium) on every push to `main`, `develop` and `feature/**` and on every pull request. Pushing a version tag (`x.y.z`, no `v`) after `git flow release finish` runs the same suite, checks that the tag equals `package.json`'s version, packages the extension and publishes `markdown-viewer-<version>.zip` plus a `.sha256` file on the Releases page; an existing tag can be rebuilt with the `Release` workflow (`workflow_dispatch`, input `tag`).
 
 - GitHub-like layout, GFM tables, task lists, syntax highlighting.
 - Colour themes, picked from a `<select>` in the toolbar: `Auto` (default: GitHub Light/Dark, following `prefers-color-scheme` live), `GitHub Light`, `GitHub Dark`, `One Dark Pro`, `Dracula`, `Monokai`, `Solarized Light`, `Solarized Dark`, `Nord` and `Tokyo Night`. The colours are taken from the published palettes of the well-known VS Code themes of the same names (MIT-licensed; colour values only). A theme sets the page palette (background, text, muted text, borders, links, code and inline-code backgrounds, blockquote, table stripes, toolbar, error box), the highlight.js token colours and the Mermaid colours (`theme: 'base'` with `themeVariables` derived from the palette; diagrams are re-rendered on a theme change). Themes are generated from one table (`src/themes.js`) as `[data-mv-theme="..."]` custom-property sets on `<html>`. The choice is stored in `chrome.storage.local`, applies to all tabs, syncs live to other open viewer tabs and is applied before the first paint (a `document_start` script reads it). Auto-refresh keeps the theme. Body text is at least 4.5:1 against the background and code text and comments at least 3:1 against the code background in every theme (a unit test computes WCAG contrast from the table; a few palette values are nudged where the original misses that, e.g. the Solarized greys and the Nord, Tokyo Night comment colours).
