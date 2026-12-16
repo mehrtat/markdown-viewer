@@ -37,9 +37,9 @@ before(async () => {
       return;
     }
     if (url.pathname === '/repo-README.md') {
-      // the project's own README, as a real-world mixed Persian/English document
+      // a real-world mixed Persian/English document: the former Persian README, kept as a fixture
       res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end(await readFile(join(root, 'README.md')));
+      res.end(await readFile(join(fixtures, 'readme-mixed-fa.md')));
       return;
     }
     hits.set(url.pathname, (hits.get(url.pathname) || 0) + 1);
@@ -383,7 +383,7 @@ describe('sample.md', () => {
   });
 });
 
-describe("the repository's own README.md (Persian document, English section, many Latin identifiers)", () => {
+describe("a real-world mixed README (Persian document, English section, many Latin identifiers)", () => {
   let page;
 
   before(async () => {
