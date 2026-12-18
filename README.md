@@ -208,7 +208,7 @@ The extension collects nothing and sends nothing. There is no analytics, no acco
 | `storage` | Remember your auto-refresh, theme and font choices in `chrome.storage.local`. |
 | Host access: `file:///*`, `http://*/*`, `https://*/*` | Render Markdown files and re-read the page for auto-refresh. The service worker only fetches the URL of the tab that sent the message, never a URL taken from the message. |
 
-The text you type on the editor page never leaves the tab: no network request, no `chrome.storage`, only that tab's `sessionStorage`.
+The text you type on the editor page is not sent anywhere and is not stored outside the tab: it is not written to `chrome.storage`, only to that tab's `sessionStorage`. The browser does still request remote images the text refers to, as soon as they show up in the preview.
 
 Like any web page, a Markdown document that links a remote image makes the browser request that image.
 
