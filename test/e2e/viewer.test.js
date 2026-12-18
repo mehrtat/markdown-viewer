@@ -1390,8 +1390,8 @@ describe('editor page', () => {
     const page = await newEditor();
     await page.locator('textarea').click();
     await page.keyboard.type('# Hello');
-    await page.waitForSelector('.mv-root h1', { timeout: 1000 });
-    assert.equal(await page.locator('.mv-root h1').textContent(), 'Hello');
+    // the heading exists from `# H` on and the last letter lands a frame later: wait for the whole text
+    await page.waitForFunction(() => document.querySelector('.mv-root h1')?.textContent === 'Hello', null, { timeout: 1000 });
     await page.keyboard.type('\n\nSome *emphasis*');
     await page.waitForSelector('.mv-root em', { timeout: 1000 });
     assert.equal(await page.locator('.mv-root em').textContent(), 'emphasis');
