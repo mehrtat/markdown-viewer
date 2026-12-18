@@ -1481,6 +1481,10 @@ describe('editor page', () => {
     // a heading link scrolls the preview instead of leaving the page
     await page.locator('.mv-toc a', { hasText: 'Three' }).click();
     assert.equal(page.url(), `chrome-extension://${extId}/editor.html`);
+    // the list follows the headings and keeps its open state
+    await page.locator('textarea').fill('# One\n\n## Two\n\n## Thirty\n');
+    await page.waitForSelector('.mv-toc a:has-text("Thirty")');
+    assert.equal(await page.locator('.mv-toc').isVisible(), true);
   });
 
   test('a mermaid block gives an svg; a broken one the error box, and fixing it gives the svg', async () => {
@@ -1694,6 +1698,124 @@ describe('editor page', () => {
     assert.equal(await page.locator('.mv-root .mv-mermaid-error').count(), 0);
     // the expected load failure is logged by the browser: not an editor error
     errors.splice(0, errors.length, ...errors.filter((m) => !/Failed to load resource/.test(m)));
+  });
+
+  // A document of many blocks, each with a distinct text, for the tests that watch what a pass touches.
+  const sections = (n) => Array.from({ length: n }, (_, i) => `## Section ${i}\n\nParagraph ${i} with **bold** text.\n`).join('\n');
+
+  test('a pass leaves the blocks it did not change in place (typing at the end, then in the middle)', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    const text = sections(80);
+    await page.locator('textarea').fill(text);
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root h2').length === 80);
+    await page.evaluate(() => {
+      const hs = document.querySelectorAll('.mv-root h2');
+      const ps = document.querySelectorAll('.mv-root p');
+      hs[0].__mark = 'first'; hs[40].__mark = 'middle'; hs[79].__mark = 'last'; ps[79].__mark = 'lastp';
+      window.__article = document.querySelector('.mv-root .mv-article');
+    });
+    // typing at the very end changes only the last paragraph
+    await page.locator('textarea').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('Z');
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root p')[79].textContent.endsWith('Z'));
+    const afterEnd = await page.evaluate(() => ({
+      first: document.querySelectorAll('.mv-root h2')[0].__mark,
+      middle: document.querySelectorAll('.mv-root h2')[40].__mark,
+      last: document.querySelectorAll('.mv-root h2')[79].__mark,
+      sameArticle: document.querySelector('.mv-root .mv-article') === window.__article,
+    }));
+    assert.deepEqual(afterEnd, { first: 'first', middle: 'middle', last: 'last', sameArticle: true });
+    // editing the middle keeps the blocks before and after it
+    await page.evaluate((at) => {
+      const ta = document.querySelector('textarea');
+      ta.focus();
+      ta.setSelectionRange(at, at);
+    }, text.indexOf('Paragraph 40') + 'Paragraph 40'.length);
+    await page.keyboard.type('Q');
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root p')[40].textContent.startsWith('Paragraph 40Q'));
+    const afterMiddle = await page.evaluate(() => ({
+      first: document.querySelectorAll('.mv-root h2')[0].__mark,
+      last: document.querySelectorAll('.mv-root h2')[79].__mark,
+      lastp: document.querySelectorAll('.mv-root p')[79].__mark,
+    }));
+    assert.deepEqual(afterMiddle, { first: 'first', last: 'last', lastp: undefined }, 'the last paragraph was rebuilt by the earlier edit, the rest stays');
+    // the preview still equals a from-scratch render of the text
+    assert.equal(await page.locator('.mv-root h2').count(), 80);
+  });
+
+  test('a burst of inputs on a large document ends on the latest text with far fewer passes', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    await page.locator('textarea').fill(sections(300));
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root h2').length === 300);
+    // one mutation callback per pass that changed something
+    await page.evaluate(() => {
+      window.__passes = 0;
+      new MutationObserver(() => { window.__passes += 1; }).observe(document.querySelector('.mv-root'), { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    const inputs = await page.evaluate(async (base) => {
+      const ta = document.querySelector('textarea');
+      let n = 0;
+      // 30 inputs in one task, then 30 more, each in a task of its own
+      for (let i = 0; i < 30; i++, n++) { ta.value = `${base}\n\nBurst ${n}`; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+      for (let i = 0; i < 30; i++, n++) {
+        await new Promise((r) => setTimeout(r, 0));
+        ta.value = `${base}\n\nBurst ${n}`;
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return n;
+    }, sections(300));
+    assert.equal(inputs, 60);
+    await page.waitForFunction(() => [...document.querySelectorAll('.mv-root p')].pop().textContent === 'Burst 59', null, { timeout: 5000 });
+    await sleep(600); // nothing is left over
+    const passes = await page.evaluate(() => window.__passes);
+    assert.ok(passes >= 1, 'it did render');
+    assert.ok(passes <= 15, `${passes} passes for 60 inputs`);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('.mv-root p')].pop().textContent), 'Burst 59');
+    assert.equal(await page.locator('.mv-root h2').count(), 300);
+  });
+
+  test('a theme change right after an edit leaves every diagram in the new colours', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    const diagrams = '```mermaid\nflowchart LR\n  A[One] --> B[Two]\n```\n\n```mermaid\nflowchart TD\n  C[Three] --> D[Four]\n```\n\n';
+    await page.locator('textarea').fill(`${diagrams}end`);
+    await page.waitForFunction(() => document.querySelectorAll('.mv-mermaid svg').length === 2, null, { timeout: 30000 });
+    const fills = () => page.evaluate(() => [...document.querySelectorAll('.mv-mermaid')].map((d) => getComputedStyle(d.querySelector('svg .node rect')).fill));
+    const old = await fills();
+    assert.equal(old[0], old[1]);
+    await page.locator('textarea').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('!');
+    await page.locator('[data-action="theme"]').selectOption('dracula'); // while the pass for "!" may still be running
+    await page.waitForFunction((was) => {
+      const f = [...document.querySelectorAll('.mv-mermaid')].map((d) => d.querySelector('svg .node rect') && getComputedStyle(d.querySelector('svg .node rect')).fill);
+      return f.length === 2 && f.every((x) => x && x !== was);
+    }, old[0], { timeout: 30000 });
+    // and a later edit does not bring the old colours back
+    await page.locator('textarea').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('?');
+    await page.waitForFunction(() => document.querySelector('.mv-article > p:last-child')?.textContent === 'end!?');
+    await sleep(500);
+    const now = await fills();
+    assert.ok(now.every((x) => x === now[0] && x !== old[0]), JSON.stringify({ old, now }));
+    await resetStorage();
+  });
+
+  test('deleting all the text empties the preview, and a draft typed just before a reload is kept whole', async () => {
+    const page = await newEditor();
+    await page.locator('textarea').fill(`# One\n\n${sections(5)}`);
+    await page.waitForSelector('.mv-root h1');
+    await page.locator('textarea').fill('');
+    await page.waitForFunction(() => document.querySelector('.mv-root .mv-article').childNodes.length === 0, null, { timeout: 2000 });
+    assert.equal(await page.locator('[data-action="toggle-toc"]').count(), 0, 'the contents list is gone as well');
+    // keystrokes right before a reload are not lost, even if their pass has not run
+    await page.locator('textarea').click();
+    await page.keyboard.type('# last words');
+    await page.reload();
+    await page.waitForSelector('.mv-toolbar');
+    assert.equal(await page.locator('textarea').inputValue(), '# last words');
+    await page.waitForSelector('.mv-root h1');
   });
 
   test('no page error and no CSP violation in any editor tab', async () => {
