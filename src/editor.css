@@ -62,10 +62,10 @@ html, body { height: 100%; overflow: hidden; }
   overflow: auto;
 }
 .mv-input::placeholder { color: var(--mv-muted); opacity: 1; unicode-bidi: plaintext; text-align: start; }
-/* a soft inset ring instead of the browser outline; the transparent outline still shows in forced-colors mode */
+/* a thin inset line instead of the browser outline; the transparent outline still shows in forced-colors mode */
 .mv-input:focus-visible {
   outline: 2px solid transparent;
-  box-shadow: inset 0 0 0 2px color-mix(in srgb, var(--mv-accent) 30%, transparent);
+  box-shadow: inset 0 0 0 1px var(--mv-accent);
 }
 
 .mv-pane-preview .mv-root { max-width: none; padding: 24px 28px 48px; }

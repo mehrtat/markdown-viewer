@@ -63,14 +63,26 @@ function loadMermaid() {
 }
 
 // Links in the preview never replace the editor: `#heading` links scroll the preview (see the
-// click handler), everything else opens in a new tab.
+// click handler), everything else opens in a new tab. SVG links (also `xlink:href`) are included;
+// attributes are set with setAttribute because `target` of an SVG <a> is a read-only property.
+const linkHref = (a) => a.getAttribute('href') ?? a.getAttribute('xlink:href');
 function openLinksInNewTab(article) {
-  for (const a of article.querySelectorAll('a[href], area[href]')) {
-    if (a.getAttribute('href').startsWith('#')) continue;
-    a.target = '_blank';
-    a.rel = 'noopener noreferrer';
+  for (const a of article.querySelectorAll('a, area')) {
+    const href = linkHref(a);
+    if (href === null || href.startsWith('#')) continue;
+    a.setAttribute('target', '_blank');
+    a.setAttribute('rel', 'noopener noreferrer');
   }
 }
+
+// Typing can start before the stores answer: restore the draft and listen right away, and let the
+// first render (see main) read whatever the text box holds by then.
+input.value = loadDraft();
+let update = null; // set by main() once the preview exists
+input.addEventListener('input', () => {
+  saveDraft(input.value);
+  if (update) update();
+});
 
 async function main() {
   let themeId = await loadTheme();
@@ -144,6 +156,7 @@ async function main() {
         await loadMermaid();
       } catch { /* renderMermaidBlocks shows the failure in every diagram's error box */ }
       await renderMermaidBlocks(nextArticle);
+      openLinksInNewTab(nextArticle); // diagrams can carry links, too
     }
     const previous = previewPane.scrollTop;
     article.replaceWith(nextArticle);
@@ -155,7 +168,7 @@ async function main() {
 
   let shown = null; // the text of the last finished pass
   let running = false;
-  async function update() {
+  update = async () => {
     if (running) return;
     running = true;
     try {
@@ -171,25 +184,28 @@ async function main() {
     } finally {
       running = false;
     }
-  }
+  };
 
-  input.addEventListener('input', () => {
-    saveDraft(input.value);
-    update();
-  });
-
-  // `#heading` links (in the preview and in the contents list) scroll the preview pane
+  // `#heading` links (in the preview and in the contents list) scroll the preview pane. Any other
+  // link that was not tagged yet (a diagram redrawn after a theme change) opens in a new tab here,
+  // so a click can never navigate the editor away.
   document.addEventListener('click', (e) => {
-    const a = e.target instanceof Element && e.target.closest('a[href^="#"]');
+    const a = e.target instanceof Element && e.target.closest('a, area');
     if (!a) return;
-    e.preventDefault();
-    let id = a.getAttribute('href').slice(1);
-    try { id = decodeURIComponent(id); } catch { /* keep raw id */ }
-    const target = [...article.querySelectorAll('[id]')].find((n) => n.id === id);
-    if (target) target.scrollIntoView();
+    const href = linkHref(a);
+    if (href === null) return;
+    if (href.startsWith('#')) {
+      e.preventDefault();
+      let id = href.slice(1);
+      try { id = decodeURIComponent(id); } catch { /* keep raw id */ }
+      const target = [...article.querySelectorAll('[id]')].find((n) => n.id === id);
+      if (target) target.scrollIntoView();
+    } else if (a.getAttribute('target') !== '_blank' && article.contains(a)) {
+      e.preventDefault();
+      window.open(new URL(href, location.href).href, '_blank', 'noopener,noreferrer');
+    }
   });
 
-  input.value = loadDraft();
   await update();
   input.focus();
 }

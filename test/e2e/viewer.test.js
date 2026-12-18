@@ -1,7 +1,7 @@
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFile, writeFile, copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
@@ -1336,7 +1336,7 @@ describe('editor page', () => {
     pages.push(page);
     page.on('pageerror', (e) => errors.push(`pageerror: ${e}`));
     page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
-    await page.waitForSelector('.mv-root');
+    await page.waitForSelector('.mv-toolbar'); // exists once editor.js has built the page
     return page;
   }
   const newEditor = async (viewport) => {
@@ -1411,7 +1411,7 @@ describe('editor page', () => {
     const page = await newEditor();
     let how = 'clipboard';
     try {
-      await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: `chrome-extension://${extId}` });
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']); // no origin: it is rejected for chrome-extension://
       await page.evaluate((t) => navigator.clipboard.writeText(t), FA_DOC);
       await page.locator('textarea').click();
       await page.keyboard.press('Control+V');
@@ -1420,6 +1420,7 @@ describe('editor page', () => {
       await page.locator('textarea').click();
       await page.keyboard.insertText(FA_DOC);
     }
+    await context.clearPermissions();
     console.log(`paste done through the ${how}`);
     await page.waitForSelector('.mv-root h1', { timeout: 2000 });
     assert.equal(await page.locator('textarea').inputValue(), FA_DOC, 'the whole text arrived');
@@ -1539,13 +1540,39 @@ describe('editor page', () => {
     await page.waitForFunction(() => document.querySelector('.mv-pane-preview').scrollTop > 500, null, { timeout: 2000 });
     assert.equal(page.url(), `chrome-extension://${extId}/editor.html`);
     assert.notEqual(top, undefined);
-    // clicking the external link opens a tab and leaves the editor where it is
+    // clicking an external link opens a tab and leaves the editor where it is
+    await page.locator('textarea').fill(`[local](${base}/other.md)`);
+    await page.waitForSelector(`.mv-root a[href="${base}/other.md"]`);
     const [popup] = await Promise.all([
       context.waitForEvent('page', { timeout: 5000 }),
-      page.locator('.mv-root a[href="https://example.com/a"]').click(),
+      page.locator('.mv-root a').click(),
     ]);
+    assert.equal(popup.url().startsWith(`${base}/other.md`) || popup.url() === 'about:blank' || popup.url() === '', true, popup.url());
     await popup.close().catch(() => {});
     assert.equal(page.url(), `chrome-extension://${extId}/editor.html`);
+  });
+
+  test('links inside SVG (href and xlink:href) open in a new tab too, and an untagged link is caught on click', async () => {
+    const page = await newEditor();
+    await type(page, [
+      `<svg width="140" height="30"><a href="${base}/one.md"><text x="5" y="20">one</text></a></svg>`, '',
+      `<svg width="140" height="30" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="${base}/two.md"><text x="5" y="20">two</text></a></svg>`, '',
+    ].join('\n'));
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root svg a').length === 2, null, { timeout: 2000 });
+    const attrs = await page.evaluate(() => [...document.querySelectorAll('.mv-root svg a')].map((a) => [a.getAttribute('target'), a.getAttribute('rel')]));
+    assert.deepEqual(attrs, [['_blank', 'noopener noreferrer'], ['_blank', 'noopener noreferrer']]);
+    // a link without the attributes (a diagram redrawn later) must not navigate the editor
+    await page.evaluate(() => document.querySelectorAll('.mv-root svg a').forEach((a) => { a.removeAttribute('target'); a.removeAttribute('rel'); }));
+    for (const name of ['one', 'two']) {
+      const [popup] = await Promise.all([
+        context.waitForEvent('page', { timeout: 5000 }),
+        page.locator('.mv-root svg a', { hasText: name }).click(),
+      ]);
+      await popup.waitForURL(`${base}/${name}.md`, { timeout: 5000 });
+      await popup.close();
+      assert.equal(page.url(), `chrome-extension://${extId}/editor.html`);
+      assert.equal(await page.locator('textarea').isVisible(), true);
+    }
   });
 
   test('the theme picker recolours the page and the text box, and a second editor tab follows', async () => {
@@ -1629,12 +1656,44 @@ describe('editor page', () => {
 
   test('when the text fits, the preview keeps its own scroll position', async () => {
     const page = await newEditor({ width: 1280, height: 800 });
-    await page.locator('textarea').fill('# Short\n\nOne line.');
-    await page.waitForSelector('.mv-root h1');
-    const moved = await page.evaluate(() => { const pv = document.querySelector('.mv-pane-preview'); pv.scrollTop = 5; return pv.scrollTop; });
-    // the preview does not overflow, so scrollTop stays 0 either way and nothing throws
-    assert.equal(moved, 0);
-    assert.equal(await page.evaluate(() => document.querySelector('textarea').scrollTop), 0);
+    // a short source (the text box does not scroll) with tall output (the preview does)
+    const short = Array.from({ length: 20 }, (_, i) => `# H${i}`).join('\n');
+    await page.locator('textarea').fill(short);
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root h1').length === 20);
+    const overflow = await page.evaluate(() => {
+      const ta = document.querySelector('textarea');
+      const pv = document.querySelector('.mv-pane-preview');
+      return { editor: ta.scrollHeight - ta.clientHeight, preview: pv.scrollHeight - pv.clientHeight };
+    });
+    assert.ok(overflow.editor <= 0 && overflow.preview > 400, JSON.stringify(overflow));
+    const at = await page.evaluate(() => { const pv = document.querySelector('.mv-pane-preview'); pv.scrollTop = 300; return pv.scrollTop; });
+    assert.equal(at, 300);
+    await page.locator('textarea').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('x');
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root h1')[19].textContent === 'H19x');
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-pane-preview').scrollTop), 300, 'the preview stayed where the reader left it');
+  });
+
+  test('when mermaid cannot be loaded the diagram shows an error, the preview keeps working and a later pass retries', async () => {
+    const file = join(dist, 'vendor', 'mermaid.min.js');
+    const hidden = file + '.hidden';
+    const page = await newEditor();
+    await rename(file, hidden);
+    try {
+      await type(page, '```mermaid\nflowchart LR\n  A --> B\n```\n');
+      await page.waitForSelector('.mv-root .mv-mermaid-error', { timeout: 10000 });
+      assert.equal(await page.locator('.mv-root .mv-mermaid svg').count(), 0);
+      await page.keyboard.type('\n# Still alive');
+      await page.waitForFunction(() => document.querySelector('.mv-root h1')?.textContent === 'Still alive', null, { timeout: 3000 });
+    } finally {
+      await rename(hidden, file);
+    }
+    await page.keyboard.type('!');
+    await page.waitForSelector('.mv-root .mv-mermaid svg', { timeout: 30000 });
+    assert.equal(await page.locator('.mv-root .mv-mermaid-error').count(), 0);
+    // the expected load failure is logged by the browser: not an editor error
+    errors.splice(0, errors.length, ...errors.filter((m) => !/Failed to load resource/.test(m)));
   });
 
   test('no page error and no CSP violation in any editor tab', async () => {
