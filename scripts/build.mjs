@@ -9,7 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ZipArchive } from 'archiver';
 import { themeCss } from '../src/themes.js';
-import { fontCss } from '../src/fonts.js';
+import { FONT_BASE_MARKER, fontCss } from '../src/fonts.js';
 import { FONT_SOURCES } from './font-sources.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -32,12 +32,19 @@ const css = (
   })
 ).code;
 
+// --- editor page stylesheet: the same CSS with the font files next to it, then the page's own rules
+const editorOwn = await readFile(join(root, 'src', 'editor.css'), 'utf8');
+const editorCss = css.replaceAll(FONT_BASE_MARKER, 'fonts/') + (await transform(editorOwn, { loader: 'css', minify: true })).code;
+await writeFile(join(dist, 'editor.css'), editorCss);
+await cp(join(root, 'src', 'editor.html'), join(dist, 'editor.html'));
+
 // --- JS bundles
 await build({
   entryPoints: {
     content: join(root, 'src', 'content.js'),
     early: join(root, 'src', 'early.js'),
     background: join(root, 'src', 'background.js'),
+    editor: join(root, 'src', 'editor.js'),
   },
   outdir: dist,
   bundle: true,

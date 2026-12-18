@@ -32,6 +32,7 @@ Markdown Viewer is a Manifest V3 extension for Opera and other Chromium browsers
 | **10 themes** | `Auto` (follows the system light or dark setting) plus nine colour themes. They also colour code and diagrams. |
 | **9 Persian fonts** | Eight bundled free fonts and a system option. The font also applies to Persian text inside code blocks. |
 | **Auto-refresh** | Edit the file in your editor and the page updates by itself. Scroll position, raw or rendered view and the open table of contents are kept. |
+| **Editor page** | Click the extension's toolbar icon to open a page with a text box on the left and a live preview on the right. Type or paste Markdown and get the same rendering, themes, fonts, diagrams and right-to-left handling as in the viewer. The text stays in that tab. See [Editor page](#editor-page). |
 | **Toolbar** | Raw/Rendered switch, collapsible table of contents, auto-refresh switch, theme picker and font picker. Labels are in Persian for RTL documents and English otherwise. |
 | **No remote code** | Every library and font ships inside the extension. |
 
@@ -104,6 +105,17 @@ Open any file whose name ends in `.md`, `.markdown`, `.mdown` or `.mkd`, for exa
 
 Theme and font are stored in `chrome.storage.local`, apply to every tab, change live in other open viewer tabs and are applied before the first paint, so the page does not flash.
 
+### Editor page
+
+Click the Markdown Viewer icon in the browser toolbar and a new tab opens with two panes side by side:
+
+- **Left:** a text box. Type or paste Markdown. Spell checking is off and every line takes the direction of its own first letter, so Persian and English lines can be mixed.
+- **Right:** the live preview. It updates as you type, with the same pipeline as the viewer: sanitized GitHub-style output, highlighted code, Mermaid diagrams and per-block right-to-left. It follows the text box as you scroll. The document direction applies to the preview only, so the panes never swap sides.
+
+The toolbar above the panes has the contents list, the theme picker and the font picker, which share their setting with the viewer. There is no Raw switch and no auto-refresh here. Its labels are Persian when the browser's UI language is Persian and English otherwise. Links in the preview open in a new tab; `#heading` links scroll the preview.
+
+The text is kept only in that tab (`sessionStorage`): it survives a reload and is gone when the tab is closed. It is not sent anywhere and not stored permanently. This page does not need **Allow access to file URLs**.
+
 ## How it works
 
 ```mermaid
@@ -124,6 +136,8 @@ flowchart TD
 ```
 
 A content script runs on every `file:` and `http(s)` page but exits at once unless the page is a plain-text Markdown document (a `.md`-style path served as `text/plain`, `text/markdown` or `text/x-markdown`). Mermaid is injected by the service worker only for documents that contain a `mermaid` block.
+
+The [editor page](#editor-page) is a separate extension page (`editor.html`), opened by the service worker when you click the toolbar icon. The content script does not run there. The page renders each change itself, off-screen, then swaps the preview in. The service worker cannot inject a script into an extension page, so the page loads `vendor/mermaid.min.js` with a script tag, and only once its text has a `mermaid` block.
 
 A page script cannot read its own `file:///` URL, so auto-refresh goes through the service worker, which can when file access is allowed:
 
@@ -194,6 +208,8 @@ The extension collects nothing and sends nothing. There is no analytics, no acco
 | `storage` | Remember your auto-refresh, theme and font choices in `chrome.storage.local`. |
 | Host access: `file:///*`, `http://*/*`, `https://*/*` | Render Markdown files and re-read the page for auto-refresh. The service worker only fetches the URL of the tab that sent the message, never a URL taken from the message. |
 
+The text you type on the editor page is not sent anywhere and is not stored outside the tab: it is not written to `chrome.storage`, only to that tab's `sessionStorage`. The browser does still request remote images the text refers to, as soon as they show up in the preview.
+
 Like any web page, a Markdown document that links a remote image makes the browser request that image.
 
 ## Development
@@ -214,12 +230,13 @@ The end-to-end suite loads the built extension into Chromium with Playwright, fr
 ```text
 src/
   manifest.json      MV3 manifest
-  background.js      service worker: lazy Mermaid injection, re-reading the file
+  background.js      service worker: lazy Mermaid injection, re-reading the file, icon click
   content.js         entry: gatekeeping, rendering, toolbar, auto-refresh wiring
   early.js           document_start: applies theme and font before first paint
   render.js          Markdown to sanitized HTML (marked, DOMPurify, highlight.js)
   direction.js       per-block direction detection
   mermaid-render.js  lazy loading and theming of diagrams
+  editor.html/.js/.css  the editor page opened by the toolbar icon
   toolbar.js         toolbar, table of contents, pickers
   themes.js          theme table and generated CSS
   fonts.js           font table and generated @font-face CSS
@@ -228,7 +245,7 @@ src/
 scripts/             build, font sources, icons, screenshots
 test/                unit/, e2e/ and fixtures/
 docs/                demo/ documents and images/ screenshots
-_locales/            extension name and description (en, fa)
+_locales/            extension name and description, editor page texts (en, fa)
 .github/workflows/   ci.yml, release.yml
 ```
 
@@ -267,6 +284,7 @@ Their licence texts are copied to `dist/licenses/` at build time. Fonts and thei
 - Local files need **Allow access to file URLs**.
 - Rendering is plain GitHub Flavored Markdown. Math, footnotes and GitHub-style alert callouts are not rendered specially.
 - HTML inside Markdown is sanitized: scripts, `<style>`, `<form>` and inline `style` attributes are removed.
+- The editor page has no raw view and no auto-refresh. Relative links and images in it do not resolve, because the text has no location.
 - highlight.js runs with its common-languages bundle; other languages are shown as plain code.
 
 ## License

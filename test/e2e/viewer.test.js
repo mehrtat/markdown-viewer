@@ -1,7 +1,7 @@
 import { test, before, after, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { readFile, writeFile, copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, writeFile, copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises';
 import { execFile } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { existsSync } from 'node:fs';
@@ -1302,5 +1302,545 @@ describe('font and auto-refresh', () => {
     const fonts = await platformFonts(page, '.mv-article p');
     assert.ok(fonts.some((x) => /Shabnam/.test(x.familyName) && x.isCustomFont), JSON.stringify(fonts));
     await page.close();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// editor page (toolbar icon -> editor.html)
+
+describe('editor page', () => {
+  const FA_DOC = '# عنوان آزمایشی\n\nاین یک پاراگراف فارسی است که باید راست‌چین نمایش داده شود.\n\n- مورد اول\n- مورد دوم\n';
+  const EN_SAMPLE = [
+    '# Meeting notes', '', 'A short paragraph with **bold** text and `inline code`.', '',
+    '## Agenda', '', '- Review the roadmap', '- Fix the *toolbar*', '- Ship it', '',
+    '```js', 'function add(a, b) {', '  return a + b;', '}', '```', '',
+    '| Task | Owner |', '| --- | --- |', '| Docs | Sam |', '| Tests | Alex |', '',
+    '```mermaid', 'flowchart LR', '  A[Write] --> B[Preview] --> C[Ship]', '```', '',
+  ].join('\n');
+  const editorBox = (page) => page.locator('textarea').boundingBox();
+  const previewBox = (page) => page.locator('.mv-root').boundingBox();
+  const preview = (page) => page.locator('.mv-root .mv-article');
+  const longDoc = Array.from({ length: 120 }, (_, i) => `## Section ${i}\n\nParagraph number ${i} with some words in it.\n`).join('\n');
+
+  let sw;
+  let extId;
+  let errors;
+  const pages = [];
+
+  // The real entry point: the toolbar icon click is the action's onClicked event.
+  async function clickIcon() {
+    const [page] = await Promise.all([
+      context.waitForEvent('page', { timeout: 10000 }),
+      sw.evaluate(() => chrome.action.onClicked.dispatch({})),
+    ]);
+    pages.push(page);
+    page.on('pageerror', (e) => errors.push(`pageerror: ${e}`));
+    page.on('console', (m) => { if (m.type() === 'error') errors.push(`console: ${m.text()}`); });
+    await page.waitForSelector('.mv-toolbar'); // exists once editor.js has built the page
+    return page;
+  }
+  const newEditor = async (viewport) => {
+    const page = await clickIcon();
+    if (viewport) await page.setViewportSize(viewport);
+    return page;
+  };
+  const type = async (page, text) => {
+    await page.locator('textarea').click();
+    await page.keyboard.insertText(text);
+  };
+
+  before(async () => {
+    [sw] = context.serviceWorkers();
+    if (!sw) sw = await context.waitForEvent('serviceworker', { timeout: 15000 });
+    extId = new URL(sw.url()).host;
+    errors = [];
+    await resetStorage();
+  });
+  after(async () => {
+    for (const p of pages) await p.close().catch(() => {});
+    await resetStorage();
+  });
+
+  test('the manifest has an action without a popup and asks for no new permission', async () => {
+    const manifest = JSON.parse(await readFile(join(dist, 'manifest.json'), 'utf8'));
+    assert.ok(manifest.action, 'action is declared');
+    assert.equal(manifest.action.default_popup, undefined, 'a popup would swallow the click');
+    assert.equal(manifest.action.default_title, '__MSG_actionTitle__');
+    assert.ok(manifest.action.default_icon['16'] && manifest.action.default_icon['128']);
+    assert.deepEqual(manifest.permissions, ['scripting', 'storage']);
+  });
+
+  test('clicking the toolbar icon opens editor.html in a new tab', async () => {
+    const page = await clickIcon();
+    assert.equal(page.url(), `chrome-extension://${extId}/editor.html`);
+    assert.equal(await page.title(), 'Markdown Editor');
+    const ta = page.locator('textarea');
+    assert.equal(await ta.getAttribute('spellcheck'), 'false');
+    assert.equal(await ta.getAttribute('aria-label'), 'Markdown source');
+    assert.match((await ta.getAttribute('placeholder')) || '', /Markdown/);
+    assert.equal(await page.evaluate(() => document.activeElement?.tagName), 'TEXTAREA', 'the text box has the focus');
+    assert.equal(await page.locator('[data-action="toggle-raw"]').count(), 0, 'no Raw switch on the editor page');
+    assert.equal(await page.locator('[data-action="toggle-refresh"]').count(), 0);
+    assert.equal(await page.locator('[data-action="theme"]').count(), 1);
+    assert.equal(await page.locator('[data-action="font"]').count(), 1);
+    assert.equal(await preview(page).innerText(), '', 'empty text gives an empty preview');
+  });
+
+  test('typing Markdown with the real keyboard shows it rendered at once', async () => {
+    const page = await newEditor();
+    await page.locator('textarea').click();
+    await page.keyboard.type('# Hello');
+    await page.waitForSelector('.mv-root h1', { timeout: 1000 });
+    assert.equal(await page.locator('.mv-root h1').textContent(), 'Hello');
+    await page.keyboard.type('\n\nSome *emphasis*');
+    await page.waitForSelector('.mv-root em', { timeout: 1000 });
+    assert.equal(await page.locator('.mv-root em').textContent(), 'emphasis');
+  });
+
+  test('fast typing ends on the latest text', async () => {
+    const page = await newEditor();
+    await page.locator('textarea').click();
+    await page.keyboard.type('# Start\n\n', { delay: 0 });
+    await page.keyboard.type('x'.repeat(300), { delay: 0 });
+    await page.keyboard.type('\n\n# Final', { delay: 0 });
+    await page.waitForFunction(() => document.querySelector('.mv-root h1:last-of-type')?.textContent === 'Final', null, { timeout: 3000 });
+    assert.equal(await page.locator('.mv-root h1').count(), 2);
+  });
+
+  test('pasting Persian Markdown: the preview is rtl, the panes keep their sides, <html> is not flipped', async () => {
+    const page = await newEditor();
+    let how = 'clipboard';
+    try {
+      await context.grantPermissions(['clipboard-read', 'clipboard-write']); // no origin: it is rejected for chrome-extension://
+      await page.evaluate((t) => navigator.clipboard.writeText(t), FA_DOC);
+      await page.locator('textarea').click();
+      await page.keyboard.press('Control+V');
+    } catch {
+      how = 'insertText';
+      await page.locator('textarea').click();
+      await page.keyboard.insertText(FA_DOC);
+    }
+    await context.clearPermissions();
+    console.log(`paste done through the ${how}`);
+    await page.waitForSelector('.mv-root h1', { timeout: 2000 });
+    assert.equal(await page.locator('textarea').inputValue(), FA_DOC, 'the whole text arrived');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('.mv-root')).direction), 'rtl');
+    assert.equal(await page.locator('.mv-root').getAttribute('dir'), 'rtl');
+    const e = await editorBox(page);
+    const p = await previewBox(page);
+    assert.ok(e.x + e.width <= p.x + 1, `the editor stays on the left (${e.x}+${e.width} vs ${p.x})`);
+    assert.equal(await page.evaluate(() => document.documentElement.dir), '', '<html> keeps its direction');
+    assert.equal(await page.evaluate(() => document.body.dir), '');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.documentElement).direction), 'ltr');
+    assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('textarea')).unicodeBidi), 'plaintext');
+    // the toolbar language does not flip with the text
+    assert.equal(await page.locator('.mv-toolbar').getAttribute('dir'), 'ltr');
+    assert.match(await page.locator('.mv-toolbar').innerText(), /Theme/);
+  });
+
+  test('the panes do not overlap, the toolbar does not cover the text box and the page does not scroll', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    await type(page, longDoc);
+    await page.waitForSelector('.mv-root h2');
+    const e = await editorBox(page);
+    const p = await page.locator('.mv-pane-preview').boundingBox();
+    const bar = await page.locator('.mv-toolbar').boundingBox();
+    assert.ok(e.x + e.width <= p.x + 1, 'no horizontal overlap');
+    assert.ok(Math.abs(e.width - p.width) <= 2, `50/50 split (${e.width} vs ${p.width})`);
+    assert.ok(bar.y + bar.height <= e.y + 1, `toolbar (${bar.y}+${bar.height}) is above the text box (${e.y})`);
+    assert.ok(bar.y + bar.height <= p.y + 1, 'toolbar is above the preview, too');
+    assert.ok(e.y + e.height <= 800 + 1 && p.y + p.height <= 800 + 1, 'the panes fit the window');
+    const scroll = await page.evaluate(() => ({
+      y: document.scrollingElement.scrollHeight - document.scrollingElement.clientHeight,
+      x: document.scrollingElement.scrollWidth - document.scrollingElement.clientWidth,
+      bodyOverflow: getComputedStyle(document.body).overflow,
+      bodyDisplay: getComputedStyle(document.body).display,
+    }));
+    assert.ok(scroll.y <= 0 && scroll.x <= 0, `the page itself does not scroll ${JSON.stringify(scroll)}`);
+    assert.equal(scroll.bodyOverflow, 'hidden');
+    assert.equal(scroll.bodyDisplay, 'block', 'body is not a flex/grid container (mermaid measures in it)');
+    // each pane scrolls on its own
+    const own = await page.evaluate(() => ({
+      ta: document.querySelector('textarea').scrollHeight > document.querySelector('textarea').clientHeight,
+      pv: (() => { const el = document.querySelector('.mv-pane-preview'); return el.scrollHeight > el.clientHeight; })(),
+    }));
+    assert.deepEqual(own, { ta: true, pv: true });
+  });
+
+  test('the table of contents is a dropdown that stays on screen and does not push the panes', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    await type(page, '# One\n\n## Two\n\n## Three\n');
+    await page.waitForSelector('[data-action="toggle-toc"]');
+    const before = await editorBox(page);
+    await page.click('[data-action="toggle-toc"]');
+    const toc = await page.locator('.mv-toc').boundingBox();
+    assert.ok(toc.x >= 0 && toc.y >= 0 && toc.x + toc.width <= 1280 && toc.y + toc.height <= 800, JSON.stringify(toc));
+    assert.deepEqual(await editorBox(page), before, 'opening the list does not move the text box');
+    const bar = await page.locator('.mv-bar').boundingBox();
+    assert.ok(toc.y >= bar.y + bar.height - 1, 'the dropdown is below the buttons');
+    // a heading link scrolls the preview instead of leaving the page
+    await page.locator('.mv-toc a', { hasText: 'Three' }).click();
+    assert.equal(page.url(), `chrome-extension://${extId}/editor.html`);
+    // the list follows the headings and keeps its open state
+    await page.locator('textarea').fill('# One\n\n## Two\n\n## Thirty\n');
+    await page.waitForSelector('.mv-toc a:has-text("Thirty")');
+    assert.equal(await page.locator('.mv-toc').isVisible(), true);
+  });
+
+  test('a mermaid block gives an svg; a broken one the error box, and fixing it gives the svg', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    await type(page, '```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n');
+    await page.waitForSelector('.mv-root .mv-mermaid svg', { timeout: 30000 });
+    // break it
+    await page.locator('textarea').fill('```mermaid\nflowchart LR\n  A[Start] --> ((\n```\n');
+    await page.waitForSelector('.mv-root .mv-mermaid-error', { timeout: 30000 });
+    assert.equal(await page.locator('.mv-root .mv-mermaid svg').count(), 0);
+    // fix it
+    await page.locator('textarea').fill('```mermaid\nflowchart LR\n  A[Start] --> C[Fixed]\n```\n');
+    await page.waitForSelector('.mv-root .mv-mermaid svg', { timeout: 30000 });
+    assert.equal(await page.locator('.mv-root .mv-mermaid-error').count(), 0);
+    assert.match(await page.locator('.mv-root .mv-mermaid svg').first().textContent(), /Fixed/);
+    // mermaid's measuring node does not stay in <body>
+    assert.equal(await page.evaluate(() => document.querySelectorAll('body > [id^="dmv-mermaid"], body > [id^="mv-mermaid"]').length), 0);
+  });
+
+  test('unsafe HTML does not run and leaves no handler or script behind', async () => {
+    const page = await newEditor();
+    const seen = errors.length;
+    await type(page, [
+      '<img src=x onerror="window.__pwned = 1">', '',
+      '<script>window.__pwned = 2</script>', '',
+      '<a href="javascript:window.__pwned = 3">click</a>', '',
+      '<svg onload="window.__pwned = 4"><circle r="1"/></svg>', '',
+      'Visible text', '',
+    ].join('\n'));
+    await page.waitForFunction(() => document.querySelector('.mv-root')?.textContent.includes('Visible text'), null, { timeout: 2000 });
+    await sleep(500);
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+    const html = await page.locator('.mv-root').innerHTML();
+    assert.ok(!/onerror|onload|<script|javascript:/i.test(html), html);
+    assert.equal(await page.evaluate(() => window.__pwned), undefined);
+    // Chromium reports the handler attributes it meets while DOMPurify parses the text (the CSP
+    // blocks them there too, nothing runs) and the unresolvable <img src=x>: these are expected here
+    const expected = errors.splice(seen);
+    assert.ok(expected.every((m) => /Executing inline event handler violates|Failed to load resource/.test(m)), expected.join('\n'));
+  });
+
+  test('an external link opens in a new tab; an in-page link scrolls the preview', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    await type(page, `[site](https://example.com/a) and <a href="https://example.org/b">raw</a> and [rel](other.md)\n\n[down](#last-heading)\n\n${longDoc}\n\n# Last heading\n`);
+    await page.waitForSelector('.mv-root a[href="https://example.com/a"]');
+    for (const href of ['https://example.com/a', 'https://example.org/b', 'other.md']) {
+      const a = page.locator(`.mv-root a[href="${href}"]`);
+      assert.equal(await a.getAttribute('target'), '_blank', href);
+      assert.match((await a.getAttribute('rel')) || '', /noopener/);
+      assert.match((await a.getAttribute('rel')) || '', /noreferrer/);
+    }
+    const inPage = page.locator('.mv-root a[href="#last-heading"]');
+    assert.equal(await inPage.getAttribute('target'), null);
+    const top = await page.evaluate(() => document.querySelector('.mv-pane-preview').scrollTop);
+    await page.evaluate(() => { document.querySelector('.mv-pane-preview').scrollTop = 0; });
+    await inPage.click();
+    await page.waitForFunction(() => document.querySelector('.mv-pane-preview').scrollTop > 500, null, { timeout: 2000 });
+    assert.equal(page.url(), `chrome-extension://${extId}/editor.html`);
+    assert.notEqual(top, undefined);
+    // clicking an external link opens a tab and leaves the editor where it is
+    await page.locator('textarea').fill(`[local](${base}/other.md)`);
+    await page.waitForSelector(`.mv-root a[href="${base}/other.md"]`);
+    const [popup] = await Promise.all([
+      context.waitForEvent('page', { timeout: 5000 }),
+      page.locator('.mv-root a').click(),
+    ]);
+    assert.equal(popup.url().startsWith(`${base}/other.md`) || popup.url() === 'about:blank' || popup.url() === '', true, popup.url());
+    await popup.close().catch(() => {});
+    assert.equal(page.url(), `chrome-extension://${extId}/editor.html`);
+  });
+
+  test('links inside SVG (href and xlink:href) open in a new tab too, and an untagged link is caught on click', async () => {
+    const page = await newEditor();
+    await type(page, [
+      `<svg width="140" height="30"><a href="${base}/one.md"><text x="5" y="20">one</text></a></svg>`, '',
+      `<svg width="140" height="30" xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="${base}/two.md"><text x="5" y="20">two</text></a></svg>`, '',
+    ].join('\n'));
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root svg a').length === 2, null, { timeout: 2000 });
+    const attrs = await page.evaluate(() => [...document.querySelectorAll('.mv-root svg a')].map((a) => [a.getAttribute('target'), a.getAttribute('rel')]));
+    assert.deepEqual(attrs, [['_blank', 'noopener noreferrer'], ['_blank', 'noopener noreferrer']]);
+    // a link without the attributes (a diagram redrawn later) must not navigate the editor
+    await page.evaluate(() => document.querySelectorAll('.mv-root svg a').forEach((a) => { a.removeAttribute('target'); a.removeAttribute('rel'); }));
+    for (const name of ['one', 'two']) {
+      const [popup] = await Promise.all([
+        context.waitForEvent('page', { timeout: 5000 }),
+        page.locator('.mv-root svg a', { hasText: name }).click(),
+      ]);
+      await popup.waitForURL(`${base}/${name}.md`, { timeout: 5000 });
+      await popup.close();
+      assert.equal(page.url(), `chrome-extension://${extId}/editor.html`);
+      assert.equal(await page.locator('textarea').isVisible(), true);
+    }
+  });
+
+  test('the theme picker recolours the page and the text box, and a second editor tab follows', async () => {
+    const page = await newEditor();
+    const other = await newEditor();
+    const colours = (p) => p.evaluate(() => ({
+      ta: getComputedStyle(document.querySelector('textarea')).backgroundColor,
+      fg: getComputedStyle(document.querySelector('textarea')).color,
+      page: getComputedStyle(document.querySelector('.mv-pane-preview')).backgroundColor,
+      theme: document.documentElement.dataset.mvTheme,
+    }));
+    const was = await colours(page);
+    await page.locator('[data-action="theme"]').selectOption('dracula');
+    await page.waitForFunction(() => document.documentElement.dataset.mvTheme === 'dracula');
+    const now = await colours(page);
+    assert.notEqual(now.ta, was.ta);
+    assert.equal(now.ta, now.page, 'both panes share the theme background');
+    assert.notEqual(now.fg, now.ta, 'the text stays readable');
+    await other.waitForFunction(() => document.documentElement.dataset.mvTheme === 'dracula', null, { timeout: 5000 });
+    assert.equal(await other.locator('[data-action="theme"]').inputValue(), 'dracula');
+    assert.deepEqual(await colours(other), now);
+    await resetStorage();
+  });
+
+  test('a theme change redraws the diagrams', async () => {
+    const page = await newEditor();
+    await type(page, '```mermaid\nflowchart LR\n  A[Start] --> B[End]\n```\n');
+    await page.waitForSelector('.mv-root .mv-mermaid svg', { timeout: 30000 });
+    const fill = () => page.evaluate(() => getComputedStyle(document.querySelector('.mv-mermaid svg .node rect')).fill);
+    const was = await fill();
+    await page.locator('[data-action="theme"]').selectOption('dracula');
+    await page.waitForFunction((w) => {
+      const n = document.querySelector('.mv-mermaid svg .node rect');
+      return n && getComputedStyle(n).fill !== w;
+    }, was, { timeout: 15000 });
+    await resetStorage();
+  });
+
+  test('the text survives a reload (per tab, in sessionStorage only)', async () => {
+    const page = await newEditor();
+    await type(page, '# Draft title\n\nunsaved words');
+    await page.waitForSelector('.mv-root h1');
+    await page.reload();
+    await page.waitForSelector('.mv-root h1');
+    assert.equal(await page.locator('textarea').inputValue(), '# Draft title\n\nunsaved words');
+    assert.equal(await page.locator('.mv-root h1').textContent(), 'Draft title');
+    const stored = await page.evaluate(() => ({ local: Object.keys(localStorage).length, session: Object.keys(sessionStorage).length }));
+    assert.deepEqual(stored, { local: 0, session: 1 });
+    assert.deepEqual(await sw.evaluate(() => chrome.storage.local.get(null).then((o) => Object.keys(o).filter((k) => !/^mv(Theme|Font)$/.test(k)))), [], 'nothing of the text goes to extension storage');
+    // another tab starts empty
+    const fresh = await newEditor();
+    assert.equal(await fresh.locator('textarea').inputValue(), '');
+  });
+
+  test('long text: the preview scrolls along with the editor', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    await type(page, longDoc);
+    await page.waitForSelector('.mv-root h2');
+    const read = () => page.evaluate(() => {
+      const ta = document.querySelector('textarea');
+      const pv = document.querySelector('.mv-pane-preview');
+      return { ratio: ta.scrollTop / (ta.scrollHeight - ta.clientHeight), pratio: pv.scrollTop / (pv.scrollHeight - pv.clientHeight), pv: pv.scrollTop };
+    });
+    await page.evaluate(() => { document.querySelector('textarea').scrollTop = 0; });
+    await page.waitForFunction(() => document.querySelector('.mv-pane-preview').scrollTop === 0);
+    await page.evaluate(() => { const t = document.querySelector('textarea'); t.scrollTop = (t.scrollHeight - t.clientHeight) / 2; });
+    await page.waitForFunction(() => document.querySelector('.mv-pane-preview').scrollTop > 100, null, { timeout: 2000 });
+    const mid = await read();
+    assert.ok(Math.abs(mid.ratio - mid.pratio) < 0.02, JSON.stringify(mid));
+    assert.ok(mid.ratio > 0.4 && mid.ratio < 0.6);
+    await page.evaluate(() => { const t = document.querySelector('textarea'); t.scrollTop = t.scrollHeight; });
+    await page.waitForFunction(() => { const pv = document.querySelector('.mv-pane-preview'); return pv.scrollTop >= pv.scrollHeight - pv.clientHeight - 2; }, null, { timeout: 2000 });
+    // typing at the end keeps the preview near the end after the swap
+    await page.locator('textarea').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('\n\n# The very end');
+    await page.waitForFunction(() => document.querySelector('.mv-root h1')?.textContent === 'The very end', null, { timeout: 2000 });
+    const end = await read();
+    assert.ok(end.pratio > 0.98, JSON.stringify(end));
+  });
+
+  test('when the text fits, the preview keeps its own scroll position', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    // a short source (the text box does not scroll) with tall output (the preview does)
+    const short = Array.from({ length: 20 }, (_, i) => `# H${i}`).join('\n');
+    await page.locator('textarea').fill(short);
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root h1').length === 20);
+    const overflow = await page.evaluate(() => {
+      const ta = document.querySelector('textarea');
+      const pv = document.querySelector('.mv-pane-preview');
+      return { editor: ta.scrollHeight - ta.clientHeight, preview: pv.scrollHeight - pv.clientHeight };
+    });
+    assert.ok(overflow.editor <= 0 && overflow.preview > 400, JSON.stringify(overflow));
+    const at = await page.evaluate(() => { const pv = document.querySelector('.mv-pane-preview'); pv.scrollTop = 300; return pv.scrollTop; });
+    assert.equal(at, 300);
+    await page.locator('textarea').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('x');
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root h1')[19].textContent === 'H19x');
+    assert.equal(await page.evaluate(() => document.querySelector('.mv-pane-preview').scrollTop), 300, 'the preview stayed where the reader left it');
+  });
+
+  test('when mermaid cannot be loaded the diagram shows an error, the preview keeps working and a later pass retries', async () => {
+    const file = join(dist, 'vendor', 'mermaid.min.js');
+    const hidden = file + '.hidden';
+    const page = await newEditor();
+    await rename(file, hidden);
+    try {
+      await type(page, '```mermaid\nflowchart LR\n  A --> B\n```\n');
+      await page.waitForSelector('.mv-root .mv-mermaid-error', { timeout: 10000 });
+      assert.equal(await page.locator('.mv-root .mv-mermaid svg').count(), 0);
+      await page.keyboard.type('\n# Still alive');
+      await page.waitForFunction(() => document.querySelector('.mv-root h1')?.textContent === 'Still alive', null, { timeout: 3000 });
+    } finally {
+      await rename(hidden, file);
+    }
+    await page.keyboard.type('!');
+    await page.waitForSelector('.mv-root .mv-mermaid svg', { timeout: 30000 });
+    assert.equal(await page.locator('.mv-root .mv-mermaid-error').count(), 0);
+    // the expected load failure is logged by the browser: not an editor error
+    errors.splice(0, errors.length, ...errors.filter((m) => !/Failed to load resource/.test(m)));
+  });
+
+  // A document of many blocks, each with a distinct text, for the tests that watch what a pass touches.
+  const sections = (n) => Array.from({ length: n }, (_, i) => `## Section ${i}\n\nParagraph ${i} with **bold** text.\n`).join('\n');
+
+  test('a pass leaves the blocks it did not change in place (typing at the end, then in the middle)', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    const text = sections(80);
+    await page.locator('textarea').fill(text);
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root h2').length === 80);
+    await page.evaluate(() => {
+      const hs = document.querySelectorAll('.mv-root h2');
+      const ps = document.querySelectorAll('.mv-root p');
+      hs[0].__mark = 'first'; hs[40].__mark = 'middle'; hs[79].__mark = 'last'; ps[79].__mark = 'lastp';
+      window.__article = document.querySelector('.mv-root .mv-article');
+    });
+    // typing at the very end changes only the last paragraph
+    await page.locator('textarea').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('Z');
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root p')[79].textContent.endsWith('Z'));
+    const afterEnd = await page.evaluate(() => ({
+      first: document.querySelectorAll('.mv-root h2')[0].__mark,
+      middle: document.querySelectorAll('.mv-root h2')[40].__mark,
+      last: document.querySelectorAll('.mv-root h2')[79].__mark,
+      sameArticle: document.querySelector('.mv-root .mv-article') === window.__article,
+    }));
+    assert.deepEqual(afterEnd, { first: 'first', middle: 'middle', last: 'last', sameArticle: true });
+    // editing the middle keeps the blocks before and after it
+    await page.evaluate((at) => {
+      const ta = document.querySelector('textarea');
+      ta.focus();
+      ta.setSelectionRange(at, at);
+    }, text.indexOf('Paragraph 40') + 'Paragraph 40'.length);
+    await page.keyboard.type('Q');
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root p')[40].textContent.startsWith('Paragraph 40Q'));
+    const afterMiddle = await page.evaluate(() => ({
+      first: document.querySelectorAll('.mv-root h2')[0].__mark,
+      last: document.querySelectorAll('.mv-root h2')[79].__mark,
+      lastp: document.querySelectorAll('.mv-root p')[79].__mark,
+    }));
+    assert.deepEqual(afterMiddle, { first: 'first', last: 'last', lastp: undefined }, 'the last paragraph was rebuilt by the earlier edit, the rest stays');
+    // the preview still equals a from-scratch render of the text
+    assert.equal(await page.locator('.mv-root h2').count(), 80);
+  });
+
+  test('a burst of inputs on a large document ends on the latest text with far fewer passes', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    await page.locator('textarea').fill(sections(300));
+    await page.waitForFunction(() => document.querySelectorAll('.mv-root h2').length === 300);
+    // one mutation callback per pass that changed something
+    await page.evaluate(() => {
+      window.__passes = 0;
+      new MutationObserver(() => { window.__passes += 1; }).observe(document.querySelector('.mv-root'), { subtree: true, childList: true, characterData: true, attributes: true });
+    });
+    const inputs = await page.evaluate(async (base) => {
+      const ta = document.querySelector('textarea');
+      let n = 0;
+      // 30 inputs in one task, then 30 more, each in a task of its own
+      for (let i = 0; i < 30; i++, n++) { ta.value = `${base}\n\nBurst ${n}`; ta.dispatchEvent(new Event('input', { bubbles: true })); }
+      for (let i = 0; i < 30; i++, n++) {
+        await new Promise((r) => setTimeout(r, 0));
+        ta.value = `${base}\n\nBurst ${n}`;
+        ta.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      return n;
+    }, sections(300));
+    assert.equal(inputs, 60);
+    await page.waitForFunction(() => [...document.querySelectorAll('.mv-root p')].pop().textContent === 'Burst 59', null, { timeout: 5000 });
+    await sleep(600); // nothing is left over
+    const passes = await page.evaluate(() => window.__passes);
+    assert.ok(passes >= 1, 'it did render');
+    assert.ok(passes <= 15, `${passes} passes for 60 inputs`);
+    assert.equal(await page.evaluate(() => [...document.querySelectorAll('.mv-root p')].pop().textContent), 'Burst 59');
+    assert.equal(await page.locator('.mv-root h2').count(), 300);
+  });
+
+  test('a theme change right after an edit leaves every diagram in the new colours', async () => {
+    const page = await newEditor({ width: 1280, height: 800 });
+    const diagrams = '```mermaid\nflowchart LR\n  A[One] --> B[Two]\n```\n\n```mermaid\nflowchart TD\n  C[Three] --> D[Four]\n```\n\n';
+    await page.locator('textarea').fill(`${diagrams}end`);
+    await page.waitForFunction(() => document.querySelectorAll('.mv-mermaid svg').length === 2, null, { timeout: 30000 });
+    const fills = () => page.evaluate(() => [...document.querySelectorAll('.mv-mermaid')].map((d) => getComputedStyle(d.querySelector('svg .node rect')).fill));
+    const old = await fills();
+    assert.equal(old[0], old[1]);
+    await page.locator('textarea').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('!');
+    await page.locator('[data-action="theme"]').selectOption('dracula'); // while the pass for "!" may still be running
+    await page.waitForFunction((was) => {
+      const f = [...document.querySelectorAll('.mv-mermaid')].map((d) => d.querySelector('svg .node rect') && getComputedStyle(d.querySelector('svg .node rect')).fill);
+      return f.length === 2 && f.every((x) => x && x !== was);
+    }, old[0], { timeout: 30000 });
+    // and a later edit does not bring the old colours back
+    await page.locator('textarea').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.type('?');
+    await page.waitForFunction(() => document.querySelector('.mv-article > p:last-child')?.textContent === 'end!?');
+    await sleep(500);
+    const now = await fills();
+    assert.ok(now.every((x) => x === now[0] && x !== old[0]), JSON.stringify({ old, now }));
+    await resetStorage();
+  });
+
+  test('deleting all the text empties the preview, and a draft typed just before a reload is kept whole', async () => {
+    const page = await newEditor();
+    await page.locator('textarea').fill(`# One\n\n${sections(5)}`);
+    await page.waitForSelector('.mv-root h1');
+    await page.locator('textarea').fill('');
+    await page.waitForFunction(() => document.querySelector('.mv-root .mv-article').childNodes.length === 0, null, { timeout: 2000 });
+    assert.equal(await page.locator('[data-action="toggle-toc"]').count(), 0, 'the contents list is gone as well');
+    // keystrokes right before a reload are not lost, even if their pass has not run
+    await page.locator('textarea').click();
+    await page.keyboard.type('# last words');
+    await page.reload();
+    await page.waitForSelector('.mv-toolbar');
+    assert.equal(await page.locator('textarea').inputValue(), '# last words');
+    await page.waitForSelector('.mv-root h1');
+  });
+
+  test('no page error and no CSP violation in any editor tab', async () => {
+    assert.deepEqual(errors, []);
+  });
+
+  test('screenshots: English and Persian samples at 1280x800', async () => {
+    await mkdir(artifacts, { recursive: true });
+    const en = await newEditor({ width: 1280, height: 800 });
+    await en.locator('textarea').fill(EN_SAMPLE);
+    await en.waitForSelector('.mv-root .mv-mermaid svg', { timeout: 30000 });
+    await en.evaluate(() => document.fonts.ready);
+    await en.screenshot({ path: join(artifacts, 'editor-en.png') });
+    const fa = await newEditor({ width: 1280, height: 800 });
+    await fa.locator('textarea').fill([
+      '# یادداشت جلسه', '', 'این یک **پاراگراف فارسی** است با `کد درون‌خطی` و یک [پیوند](https://example.com).', '',
+      '## دستور کار', '', '- بررسی نقشهٔ راه', '- رفع اشکال نوار ابزار', '- انتشار نسخهٔ جدید', '',
+      '```bash', 'npm run build', '```', '',
+      '| کار | مسئول |', '| --- | --- |', '| مستندات | سارا |', '| آزمون‌ها | علی |', '',
+      '```mermaid', 'flowchart LR', '  A[نوشتن] --> B[پیش‌نمایش] --> C[انتشار]', '```', '',
+    ].join('\n'));
+    await fa.waitForSelector('.mv-root .mv-mermaid svg', { timeout: 30000 });
+    await fa.evaluate(() => document.fonts.ready);
+    await fa.screenshot({ path: join(artifacts, 'editor-fa.png') });
+    assert.equal(await fa.locator('.mv-root').getAttribute('dir'), 'rtl');
+    assert.deepEqual(errors, []);
   });
 });
