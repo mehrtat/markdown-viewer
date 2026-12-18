@@ -1,4 +1,4 @@
-// Small fixed toolbar: Raw/Rendered toggle, a collapsible table of contents, the
+// Small fixed toolbar: Raw/Rendered toggle (optional), a collapsible table of contents, the
 // auto-refresh switch, the theme picker and the font picker. Its state (raw view, TOC open,
 // auto-refresh, theme, font) lives in a closure, so `update()` can rebuild the buttons and the TOC after a
 // refresh without losing it.
@@ -30,9 +30,10 @@ function el(tag, props = {}, children = []) {
  * @param {{ enabled: boolean, onToggle(enabled: boolean): void }} [autoRefresh] omit for no switch
  * @param {{ value: string, onChange(id: string): void }} [themePicker] omit for no theme picker
  * @param {{ value: string, onChange(id: string): void }} [fontPicker] omit for no font picker
+ * @param {{ raw?: boolean }} [options] `raw: false` leaves out the Raw/Rendered switch (the editor page has no raw view)
  * @returns {{ element: HTMLElement, update(article: HTMLElement, docDir: 'rtl'|'ltr'): void, setAutoRefresh(enabled: boolean): void, setTheme(id: string): void, setFont(id: string): void }}
  */
-export function createToolbar(root, article, docDir, autoRefresh, themePicker, fontPicker) {
+export function createToolbar(root, article, docDir, autoRefresh, themePicker, fontPicker, { raw: withRaw = true } = {}) {
   const state = {
     raw: root.dataset.view === 'raw',
     tocOpen: false,
@@ -48,16 +49,18 @@ export function createToolbar(root, article, docDir, autoRefresh, themePicker, f
     toolbar.dataset.open = String(state.tocOpen);
     const bar = el('div', { className: 'mv-bar' });
 
-    const toggle = el('button', { className: 'mv-btn', type: 'button', textContent: state.raw ? t.rendered : t.raw });
-    toggle.setAttribute('aria-pressed', String(state.raw));
-    toggle.dataset.action = 'toggle-raw';
-    toggle.addEventListener('click', () => {
-      state.raw = !state.raw;
-      root.dataset.view = state.raw ? 'raw' : 'rendered';
+    if (withRaw) {
+      const toggle = el('button', { className: 'mv-btn', type: 'button', textContent: state.raw ? t.rendered : t.raw });
       toggle.setAttribute('aria-pressed', String(state.raw));
-      toggle.textContent = state.raw ? t.rendered : t.raw;
-    });
-    bar.append(toggle);
+      toggle.dataset.action = 'toggle-raw';
+      toggle.addEventListener('click', () => {
+        state.raw = !state.raw;
+        root.dataset.view = state.raw ? 'raw' : 'rendered';
+        toggle.setAttribute('aria-pressed', String(state.raw));
+        toggle.textContent = state.raw ? t.rendered : t.raw;
+      });
+      bar.append(toggle);
+    }
 
     const parts = [bar];
     const headings = [...article.querySelectorAll('h1, h2, h3, h4, h5, h6')].filter((h) => h.id);
