@@ -1,0 +1,73 @@
+/* Editor page: toolbar row on top, Markdown text box on the left, live preview on the right.
+   Loaded after the viewer stylesheet (see scripts/build.mjs), so the .mv-root rules apply here too. */
+
+html, body { height: 100%; overflow: hidden; }
+
+/* body stays a plain block: Mermaid puts a temporary measuring node in it */
+.mv-editor-page {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* the viewer toolbar is fixed to the window corner; here it sits in a row of its own */
+.mv-editor-bar {
+  flex: none;
+  position: relative;
+  z-index: 10;
+  padding: 8px 10px;
+  border-block-end: 1px solid var(--mv-border);
+  background: var(--mv-panel);
+}
+.mv-editor-page .mv-toolbar { position: relative; inset: auto; opacity: 1; }
+/* the contents list drops down over the panes instead of pushing them */
+.mv-editor-page .mv-toc {
+  position: absolute;
+  inset-block-start: 100%;
+  inset-inline-start: 0;
+  max-height: calc(100vh - 80px);
+  z-index: 10;
+}
+
+/* two equal columns that scroll on their own */
+.mv-split {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* a definite row: with `auto` every keystroke re-sizes the row from the text box and lays out the preview again */
+  grid-template-rows: minmax(0, 1fr);
+}
+.mv-pane { min-width: 0; min-height: 0; overflow: hidden; }
+.mv-pane-edit { border-inline-end: 1px solid var(--mv-border); }
+.mv-pane-preview { overflow: auto; background: var(--mv-bg); }
+
+.mv-input {
+  display: block;
+  box-sizing: border-box;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 20px 24px;
+  border: 0;
+  border-radius: 0;
+  resize: none;
+  background: var(--mv-bg);
+  color: var(--mv-fg);
+  caret-color: var(--mv-accent);
+  font: 14px/1.7 var(--mv-mono);
+  tab-size: 2;
+  /* every line takes the direction of its own first strong letter, so Persian and English lines mix */
+  unicode-bidi: plaintext;
+  text-align: start;
+  overflow: auto;
+}
+.mv-input::placeholder { color: var(--mv-muted); opacity: 1; unicode-bidi: plaintext; text-align: start; }
+/* a thin inset line instead of the browser outline; the transparent outline still shows in forced-colors mode */
+.mv-input:focus-visible {
+  outline: 2px solid transparent;
+  box-shadow: inset 0 0 0 1px var(--mv-accent);
+}
+
+.mv-pane-preview .mv-root { max-width: none; padding: 24px 28px 48px; }

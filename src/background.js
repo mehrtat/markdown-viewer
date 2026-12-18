@@ -3,7 +3,8 @@
 //    only for tabs whose document contains a mermaid block;
 //  - re-reads the Markdown source of a tab for auto-refresh. A page script cannot do this
 //    for file:/// (its origin is opaque), but the service worker may fetch file: URLs
-//    when the extension has file access.
+//    when the extension has file access;
+//  - opens the editor page (editor.html) in a new tab when the toolbar icon is clicked.
 
 import { isMarkdownUrl, isMarkdownContentType, decodeBody } from './refresh.js';
 
@@ -17,6 +18,11 @@ async function fetchSource(sender, charset) {
   if (!isMarkdownContentType(res.headers.get('content-type'))) throw new Error('not plain text any more');
   return decodeBody(await res.arrayBuffer(), charset);
 }
+
+// The action has no popup, so the click arrives here. Registered at the top level, as MV3 requires.
+chrome.action.onClicked.addListener(() => {
+  chrome.tabs.create({ url: chrome.runtime.getURL('editor.html') });
+});
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !sender.tab) return false;

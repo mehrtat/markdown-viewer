@@ -1,4 +1,8 @@
 {
   "extName": { "message": "Markdown Viewer" },
-  "extDescription": { "message": "Renders Markdown files nicely: GitHub-like styling, Mermaid diagrams, syntax highlighting and automatic right-to-left (Persian, Arabic, Hebrew) support." }
+  "extDescription": { "message": "Renders Markdown files nicely: GitHub-like styling, Mermaid diagrams, syntax highlighting and automatic right-to-left (Persian, Arabic, Hebrew) support." },
+  "actionTitle": { "message": "Open the Markdown editor" },
+  "editorTitle": { "message": "Markdown Editor" },
+  "editorLabel": { "message": "Markdown source" },
+  "editorPlaceholder": { "message": "Type or paste Markdown here. The preview updates as you write." }
 }
