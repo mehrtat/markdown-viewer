@@ -78,11 +78,45 @@ function openLinksInNewTab(article) {
 // Typing can start before the stores answer: restore the draft and listen right away, and let the
 // first render (see main) read whatever the text box holds by then.
 input.value = loadDraft();
-let update = null; // set by main() once the preview exists
+let schedule = null; // set by main() once the preview exists
 input.addEventListener('input', () => {
   saveDraft(input.value);
-  if (update) update();
+  if (schedule) schedule();
 });
+// the draft is also written when the page goes away, whatever else happens
+addEventListener('pagehide', () => saveDraft(input.value));
+
+// Make `live` (the article on screen) equal to `next` (a fresh, detached one) by replacing only
+// the top-level nodes between the common prefix and the common suffix. Blocks the edit did not
+// touch keep their identity: no relayout, images and diagrams are not recreated.
+function patchArticle(live, next) {
+  for (const { name, value } of next.attributes) {
+    if (live.getAttribute(name) !== value) live.setAttribute(name, value); // the document direction
+  }
+  const a = [...live.childNodes];
+  const b = [...next.childNodes];
+  let start = 0;
+  const shortest = Math.min(a.length, b.length);
+  while (start < shortest && a[start].isEqualNode(b[start])) start += 1;
+  let endA = a.length;
+  let endB = b.length;
+  while (endA > start && endB > start && a[endA - 1].isEqualNode(b[endB - 1])) {
+    endA -= 1;
+    endB -= 1;
+  }
+  if (start === endA && start === endB) return false;
+  const before = a[endA] || null;
+  for (let i = start; i < endA; i += 1) a[i].remove();
+  for (let i = start; i < endB; i += 1) live.insertBefore(b[i], before);
+  return true;
+}
+
+// The headings are all the contents list shows, so it is rebuilt only when they change.
+const headingsKey = (article) =>
+  [...article.querySelectorAll('h1, h2, h3, h4, h5, h6')]
+    .filter((h) => h.id)
+    .map((h) => `${h.tagName}\0${h.id}\0${h.getAttribute('dir')}\0${h.textContent}`)
+    .join('\n');
 
 async function main() {
   let themeId = await loadTheme();
@@ -133,24 +167,36 @@ async function main() {
   watchFont(applyFont);
 
   // ---- scroll sync: the preview follows the editor by proportion ----------------------------
-  // Returns false (and leaves the preview alone) while the editor has nothing to scroll.
-  function syncScroll() {
-    const editorMax = input.scrollHeight - input.clientHeight;
-    if (editorMax <= 0) return false;
-    const previewMax = previewPane.scrollHeight - previewPane.clientHeight;
-    previewPane.scrollTop = (input.scrollTop / editorMax) * Math.max(previewMax, 0);
-    return true;
+  // Runs in an animation frame, after the frame's own layout, so reading the sizes does not force
+  // a second one. It leaves the preview alone while the editor has nothing to scroll.
+  let syncQueued = false;
+  function queueSync() {
+    if (syncQueued || document.hidden) return; // no frames in a hidden tab: nothing to follow
+    syncQueued = true;
+    requestAnimationFrame(() => {
+      syncQueued = false;
+      const editorMax = input.scrollHeight - input.clientHeight;
+      if (editorMax <= 0) return;
+      const previewMax = previewPane.scrollHeight - previewPane.clientHeight;
+      previewPane.scrollTop = (input.scrollTop / editorMax) * Math.max(previewMax, 0);
+    });
   }
-  input.addEventListener('scroll', syncScroll);
+  input.addEventListener('scroll', queueSync);
 
   // ---- live rendering -----------------------------------------------------------------------
-  // One pass at a time and the latest text wins: every finished pass is swapped in (a long
-  // diagram cannot starve the preview), then the loop runs again if the text moved on meanwhile.
+  // One pass at a time and the latest text wins: every finished pass is patched into the page (a
+  // long diagram cannot starve the preview). The pass is not run inside the input event: after a
+  // cheap pass the next one waits for the next frame, after an expensive one for a pause in the
+  // typing (twice the last cost, at most 300 ms), and never longer than 1 s since the first
+  // keystroke that is still waiting.
+  let lastHeadings = '';
   async function renderPass(text) {
+    const started = performance.now();
     const next = render(text);
     const nextArticle = makeArticle(next.html);
     const dir = applyDirections(nextArticle);
     openLinksInNewTab(nextArticle);
+    let cost = performance.now() - started;
     if (next.hasMermaid) {
       try {
         await loadMermaid();
@@ -158,31 +204,60 @@ async function main() {
       await renderMermaidBlocks(nextArticle);
       openLinksInNewTab(nextArticle); // diagrams can carry links, too
     }
-    const previous = previewPane.scrollTop;
-    article.replaceWith(nextArticle);
-    article = nextArticle;
-    root.dir = dir;
-    toolbar.update(article, uiDir);
-    if (!syncScroll()) previewPane.scrollTop = previous;
+    const patching = performance.now();
+    const headings = headingsKey(nextArticle); // before patching: its nodes move into the live article
+    const changed = patchArticle(article, nextArticle);
+    if (root.dir !== dir) root.dir = dir;
+    if (headings !== lastHeadings) {
+      lastHeadings = headings;
+      toolbar.update(article, uiDir);
+    }
+    if (changed) queueSync();
+    cost += performance.now() - patching;
+    return cost;
   }
 
+  const CHEAP_MS = 20; // about a frame
+  const MAX_PAUSE_MS = 300;
+  const MAX_WAIT_MS = 1000;
   let shown = null; // the text of the last finished pass
   let running = false;
-  update = async () => {
-    if (running) return;
+  let lastCost = 0;
+  let waitingSince = 0; // when the oldest keystroke that no pass has shown yet arrived
+  let frame = 0;
+  let timer = 0;
+
+  async function runPass() {
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    frame = timer = 0;
+    waitingSince = 0;
+    if (running || shown === input.value) return;
     running = true;
+    const text = input.value;
+    shown = text; // also when the pass fails: a broken pass must not spin or block the next one
     try {
-      while (shown !== input.value) {
-        const text = input.value;
-        shown = text; // also when the pass fails: a broken pass must not spin or block the next one
-        try {
-          await renderPass(text);
-        } catch (err) {
-          console.error('editor: preview pass failed', err);
-        }
-      }
+      lastCost = await renderPass(text);
+    } catch (err) {
+      console.error('editor: preview pass failed', err);
     } finally {
       running = false;
+    }
+    if (shown !== input.value) schedule(); // typed meanwhile: the latest text wins
+  }
+
+  schedule = () => {
+    if (running) return; // runPass looks again when it ends
+    const now = performance.now();
+    if (!waitingSince) waitingSince = now;
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+    if (lastCost <= CHEAP_MS) {
+      frame = requestAnimationFrame(runPass);
+      timer = setTimeout(runPass, 100); // a hidden tab has no frames
+    } else {
+      const pause = Math.min(MAX_PAUSE_MS, lastCost * 2, waitingSince + MAX_WAIT_MS - now);
+      timer = setTimeout(runPass, Math.max(0, pause));
     }
   };
 
@@ -206,7 +281,7 @@ async function main() {
     }
   });
 
-  await update();
+  await runPass();
   input.focus();
 }
 

@@ -838,12 +838,12 @@ const pickTheme = (page, id) => page.selectOption('[data-action="theme"]', id);
 const bodyBg = (page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
 const keywordColor = (page) => page.evaluate(() => getComputedStyle(document.querySelector('.mv-article pre code.language-js .hljs-keyword')).color);
 const nodeFill = (page) => page.evaluate(() => {
-  const r = document.querySelector('.mv-mermaid svg .node rect');
+  const r = document.querySelector('.mv-mermaid svg .node rect, .mv-mermaid svg .node polygon, .mv-mermaid svg .node path');
   return r ? getComputedStyle(r).fill : null;
 });
 const waitFill = (page, hex, timeout = 20000) => page.waitForFunction(
   (want) => {
-    const r = document.querySelector('.mv-mermaid svg .node rect');
+    const r = document.querySelector('.mv-mermaid svg .node rect, .mv-mermaid svg .node polygon, .mv-mermaid svg .node path');
     return !!r && getComputedStyle(r).fill === want;
   },
   rgb(hex),

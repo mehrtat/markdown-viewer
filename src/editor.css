@@ -36,6 +36,8 @@ html, body { height: 100%; overflow: hidden; }
   min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  /* a definite row: with `auto` every keystroke re-sizes the row from the text box and lays out the preview again */
+  grid-template-rows: minmax(0, 1fr);
 }
 .mv-pane { min-width: 0; min-height: 0; overflow: hidden; }
 .mv-pane-edit { border-inline-end: 1px solid var(--mv-border); }
